@@ -282,8 +282,29 @@ public final class Engine {
         int rate = le32(wav, 24), ch = le16(wav, 22), off = findData(wav);
         int dataSize = off >= 8 ? le32(wav, off - 4) : (wav.length - off);
         int len = Math.max(0, Math.min(dataSize, wav.length - off));
+        byte[] pcm;
+        int outOff;
+        if (ch == 1) {
+            // incall_music_uplink on SM8550 kalama requires CHANNEL_OUT_STEREO (0x0003)
+            int samples = len / 2;
+            pcm = new byte[samples * 4];
+            for (int i = 0; i < samples; i++) {
+                byte lo = wav[off + 2 * i];
+                byte hi = wav[off + 2 * i + 1];
+                pcm[4 * i] = lo;
+                pcm[4 * i + 1] = hi;
+                pcm[4 * i + 2] = lo;
+                pcm[4 * i + 3] = hi;
+            }
+            outOff = 0;
+            len = pcm.length;
+            ch = 2;
+        } else {
+            pcm = wav;
+            outOff = off;
+        }
         AudioFormat fmt = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
-                .setChannelMask(ch == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO).build();
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
         AudioTrack t = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -295,7 +316,7 @@ public final class Engine {
         t.play();
         for (int w = 0; w < len; ) {
             if (!Boolean.TRUE.equals(call(telecom, "isInCall"))) break;
-            int n = t.write(wav, off + w, Math.min(8192, len - w));
+            int n = t.write(pcm, outOff + w, Math.min(8192, len - w));
             if (n <= 0) { log("greeting write err " + n); break; }
             w += n;
         }
@@ -303,7 +324,7 @@ public final class Engine {
         while (t.getPlaybackHeadPosition() < frames - 10 && t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
                 && System.currentTimeMillis() < until) Thread.sleep(40);
         AudioDeviceInfo r = t.getRoutedDevice();
-        log("greeting done preferred=" + pref + " routed=" + (r == null ? "null" : r.getType()));
+        log("greeting done stereo preferred=" + pref + " routed=" + (r == null ? "null" : r.getType()));
         t.stop();
         t.release();
     }
