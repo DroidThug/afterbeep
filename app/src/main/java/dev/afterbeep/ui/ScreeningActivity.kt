@@ -52,15 +52,77 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.screening.QuickReplyChip
 import dev.afterbeep.screening.ScreeningPhase
 import dev.afterbeep.screening.ScreeningUiState
 import dev.afterbeep.ui.theme.Ab
 import dev.afterbeep.ui.theme.AfterbeepTheme
 
+private data class SheetPalette(
+    val sheetBg: Color,
+    val sheetBorder: Color,
+    val transcriptBg: Color,
+    val callerBubbleBg: Color,
+    val meBubbleBg: Color,
+    val meBubbleText: Color,
+    val chipBg: Color,
+    val inputBg: Color,
+    val sendBg: Color,
+    val sendIcon: Color,
+    val peekActiveBg: Color,
+    val peekActiveFg: Color,
+    val answerBg: Color,
+    val answerFg: Color,
+    val hangupBg: Color,
+    val focusBorder: Color,
+)
+
+private fun paletteFor(style: String): SheetPalette =
+    if (style == "afterbeep") {
+        SheetPalette(
+            sheetBg = Color(0xF215171C),
+            sheetBorder = Color(0x38FF8A4C),
+            transcriptBg = Color(0xFF0D0F14),
+            callerBubbleBg = Color(0xFF222630),
+            meBubbleBg = Ab.Orange.copy(alpha = 0.22f),
+            meBubbleText = Ab.Amber,
+            chipBg = Color(0xFF232732),
+            inputBg = Color(0xFF1C2028),
+            sendBg = Ab.Orange,
+            sendIcon = Ab.Ink,
+            peekActiveBg = Ab.Amber.copy(alpha = 0.22f),
+            peekActiveFg = Ab.Amber,
+            answerBg = Ab.Mint,
+            answerFg = Ab.Ink,
+            hangupBg = Ab.Red,
+            focusBorder = Ab.Orange,
+        )
+    } else {
+        // Pure ColorOS 17 monochrome glass + standard OnePlus green/red call pills
+        SheetPalette(
+            sheetBg = Color(0xEB18181B),
+            sheetBorder = Color(0x1FFFFFFF),
+            transcriptBg = Color(0x12FFFFFF),
+            callerBubbleBg = Color(0x18FFFFFF),
+            meBubbleBg = Color(0x2EFFFFFF),
+            meBubbleText = Color.White,
+            chipBg = Color(0x16FFFFFF),
+            inputBg = Color(0x14FFFFFF),
+            sendBg = Color.White,
+            sendIcon = Color(0xFF111111),
+            peekActiveBg = Color.White,
+            peekActiveFg = Color(0xFF111111),
+            answerBg = Color(0xFF1FC774),
+            answerFg = Color(0xFF062113),
+            hangupBg = Color(0xFFF0444D),
+            focusBorder = Color(0x66FFFFFF),
+        )
+    }
+
 /**
- * Translucent ColorOS-style floating bottom sheet shown over the lock screen or current app
- * during live call screening. Displays live transcript, one-tap quick replies, Type-to-Speak,
- * Ear-Peek (Listen In), and Answer Live takeover.
+ * Translucent floating bottom sheet shown over the lock screen or current app during
+ * live call screening. Supports both Pure ColorOS 17 monochrome glass (default) and
+ * Afterbeep warm theme.
  */
 class ScreeningActivity : ComponentActivity() {
 
@@ -70,15 +132,18 @@ class ScreeningActivity : ComponentActivity() {
         setTurnScreenOn(true)
         enableEdgeToEdge()
 
-        val coord = AfterbeepApp.instance.screening
+        val app = AfterbeepApp.instance
+        val coord = app.screening
         setContent {
             AfterbeepTheme {
                 val ui by coord.state.collectAsStateWithLifecycle()
+                val settings by app.repository.settings.state.collectAsStateWithLifecycle()
                 LaunchedEffect(ui.active) {
                     if (!ui.active) finish()
                 }
                 ScreeningSheet(
                     state = ui,
+                    palette = paletteFor(settings.screeningSheetStyle),
                     onChip = { coord.sendQuickReply(it) },
                     onSpeak = { coord.speakCustomText(it) },
                     onTogglePeek = { coord.toggleEarPeek() },
@@ -94,7 +159,8 @@ class ScreeningActivity : ComponentActivity() {
 @Composable
 private fun ScreeningSheet(
     state: ScreeningUiState,
-    onChip: (dev.afterbeep.screening.QuickReplyChip) -> Unit,
+    palette: SheetPalette,
+    onChip: (QuickReplyChip) -> Unit,
     onSpeak: (String) -> Unit,
     onTogglePeek: () -> Unit,
     onAnswerLive: () -> Unit,
@@ -114,7 +180,7 @@ private fun ScreeningSheet(
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color(0x99000000))
+            .background(Color(0x88000000))
             .clickable(onClick = onDismissSilenceRing),
         contentAlignment = Alignment.BottomCenter,
     ) {
@@ -124,17 +190,23 @@ private fun ScreeningSheet(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 12.dp, vertical = 12.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(Color(0xF215171C))
-                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(28.dp))
+                .clip(RoundedCornerShape(30.dp))
+                .background(palette.sheetBg)
+                .border(1.dp, palette.sheetBorder, RoundedCornerShape(30.dp))
                 .clickable(enabled = false) {}
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Subtle eyebrow with signature Afterbeep dot
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Ab.Orange))
+                Text("Afterbeep · Live Screening", style = MaterialTheme.typography.labelSmall, color = Ab.Muted)
+            }
+
             // Header: Caller + status badge
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(state.displayName, style = MaterialTheme.typography.titleLarge, color = Ab.Text)
+                    Text(state.displayName, style = MaterialTheme.typography.titleLarge, color = Color.White)
                     val sub = buildString {
                         if (state.callerName != null && state.callerNumber.isNotBlank()) {
                             append(state.callerNumber); append(" · ")
@@ -153,11 +225,11 @@ private fun ScreeningSheet(
                 if (state.isTrai1600) {
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Ab.Mint.copy(alpha = 0.18f))
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0x1FFFFFFF))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text("TRAI 1600", style = MaterialTheme.typography.labelSmall, color = Ab.Mint)
+                        Text("TRAI 1600", style = MaterialTheme.typography.labelSmall, color = Color.White)
                     }
                 }
             }
@@ -167,8 +239,8 @@ private fun ScreeningSheet(
                 Modifier
                     .fillMaxWidth()
                     .height(170.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF0E1014))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.transcriptBg)
                     .padding(12.dp)
             ) {
                 if (state.transcript.isEmpty() && state.partialText.isBlank()) {
@@ -191,14 +263,14 @@ private fun ScreeningSheet(
                             ) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (line.fromCaller) Color(0xFF222630) else Ab.Orange.copy(alpha = 0.22f))
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (line.fromCaller) palette.callerBubbleBg else palette.meBubbleBg)
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Text(
                                         line.text,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (line.fromCaller) Ab.Text else Ab.Amber,
+                                        color = if (line.fromCaller) Color.White else palette.meBubbleText,
                                     )
                                 }
                             }
@@ -228,13 +300,12 @@ private fun ScreeningSheet(
                 coord.defaultChips.forEach { chip ->
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF232732))
-                            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(palette.chipBg)
                             .clickable { onChip(chip) }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
-                        Text(chip.label, style = MaterialTheme.typography.labelMedium, color = Ab.Text)
+                        Text(chip.label, style = MaterialTheme.typography.labelMedium, color = Color.White)
                     }
                 }
             }
@@ -246,30 +317,35 @@ private fun ScreeningSheet(
                     onValueChange = { customText = it },
                     placeholder = { Text("Type to speak into call…", style = MaterialTheme.typography.bodySmall, color = Ab.Faint) },
                     singleLine = true,
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(99.dp),
                     modifier = Modifier.weight(1f),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Ab.Orange,
-                        unfocusedBorderColor = Color(0x33FFFFFF),
-                        focusedContainerColor = Color(0xFF1C2028),
-                        unfocusedContainerColor = Color(0xFF1C2028),
-                        focusedTextColor = Ab.Text,
-                        unfocusedTextColor = Ab.Text,
-                        cursorColor = Ab.Orange,
+                        focusedBorderColor = palette.focusBorder,
+                        unfocusedBorderColor = Color(0x1FFFFFFF),
+                        focusedContainerColor = palette.inputBg,
+                        unfocusedContainerColor = palette.inputBg,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = Color.White,
                     ),
                 )
                 Box(
                     Modifier
-                        .size(46.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(if (customText.isNotBlank()) Ab.Orange else Color(0xFF2A2E38))
+                        .background(if (customText.isNotBlank()) palette.sendBg else palette.chipBg)
                         .clickable(enabled = customText.isNotBlank()) {
                             onSpeak(customText)
                             customText = ""
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Speak", tint = Ab.Ink, modifier = Modifier.size(20.dp))
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Speak",
+                        tint = if (customText.isNotBlank()) palette.sendIcon else Ab.Muted,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
             }
 
@@ -279,11 +355,10 @@ private fun ScreeningSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Ear-Peek toggle
                 Row(
                     Modifier
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(if (state.earPeekEnabled) Ab.Amber.copy(alpha = 0.22f) else Color(0xFF232732))
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (state.earPeekEnabled) palette.peekActiveBg else palette.chipBg)
                         .clickable(onClick = onTogglePeek)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -291,43 +366,41 @@ private fun ScreeningSheet(
                     Icon(
                         if (state.earPeekEnabled) Icons.Rounded.Hearing else Icons.Rounded.VolumeOff,
                         contentDescription = "Listen In",
-                        tint = if (state.earPeekEnabled) Ab.Amber else Ab.Muted,
+                        tint = if (state.earPeekEnabled) palette.peekActiveFg else Ab.Muted,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         if (state.earPeekEnabled) "Listening" else "Listen In",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (state.earPeekEnabled) Ab.Amber else Ab.Text,
+                        color = if (state.earPeekEnabled) palette.peekActiveFg else Color.White,
                     )
                 }
 
-                // Hang Up
                 Box(
                     Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(Ab.Red)
+                        .background(palette.hangupBg)
                         .clickable(onClick = onHangup),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.CallEnd, contentDescription = "Hang up", tint = Color.White, modifier = Modifier.size(22.dp))
                 }
 
-                // Answer Live (Takeover)
                 Row(
                     Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Ab.Mint)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(palette.answerBg)
                         .clickable(onClick = onAnswerLive)
                         .padding(vertical = 12.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Call, contentDescription = "Answer Live", tint = Ab.Ink, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Call, contentDescription = "Answer Live", tint = palette.answerFg, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Answer Live", style = MaterialTheme.typography.labelLarge, color = Ab.Ink)
+                    Text("Answer", style = MaterialTheme.typography.labelLarge, color = palette.answerFg)
                 }
             }
         }

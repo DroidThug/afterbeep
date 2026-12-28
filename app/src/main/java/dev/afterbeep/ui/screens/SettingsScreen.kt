@@ -174,6 +174,15 @@ fun SettingsScreen(vm: MainViewModel) {
                     contactsPerm.launch(Manifest.permission.READ_CONTACTS)
                 } else vm.updateSettings { it.copy(liveScreenKnown = v) }
             }
+            Divider()
+            ToggleRow(
+                "Native ColorOS sheet style",
+                if (s.screeningSheetStyle == "coloros") "Pure neutral dark glass with standard green/red call buttons"
+                else "Using Afterbeep warm amber/coral theme on the screening sheet",
+                s.screeningSheetStyle == "coloros",
+            ) { v ->
+                vm.updateSettings { it.copy(screeningSheetStyle = if (v) "coloros" else "afterbeep") }
+            }
         }
 
         SectionLabel("Alerts")
