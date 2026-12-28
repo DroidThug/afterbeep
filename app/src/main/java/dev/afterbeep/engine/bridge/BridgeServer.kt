@@ -102,6 +102,7 @@ class BridgeServer(
             while (running.get()) {
                 val sock = server.accept()
                 sock.tcpNoDelay = true
+                sock.keepAlive = true
                 sock.soTimeout = 3000 // enforce auth handshake within 3 s
                 val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 8192))
                 val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 8192))
@@ -120,14 +121,17 @@ class BridgeServer(
                 closeClient()
                 clientSocket.set(sock)
                 clientOut.set(out)
-                handleClient(input, out)
+                Thread({ handleClient(sock, input, out) }, "bridge-client").apply {
+                    isDaemon = true
+                    start()
+                }
             }
         } catch (t: Throwable) {
             if (running.get()) log("bridge acceptLoop error: $t")
         }
     }
 
-    private fun handleClient(input: DataInputStream, out: DataOutputStream) {
+    private fun handleClient(sock: Socket, input: DataInputStream, out: DataOutputStream) {
         try {
             while (running.get()) {
                 val frame = BridgeProtocol.readFrame(input)
@@ -169,12 +173,16 @@ class BridgeServer(
         } catch (t: Throwable) {
             log("bridge client disconnected: ${t.javaClass.simpleName}")
         } finally {
-            activeSession.getAndSet(null)?.let { sess ->
-                if (isInCall()) endCall()
-                sess.stopAfterHangup("client_disconnect")
+            // Only clean up if this socket is still the active client (not superseded by a reconnect)
+            if (clientSocket.compareAndSet(sock, null)) {
+                clientOut.compareAndSet(out, null)
+                activeSession.getAndSet(null)?.let { sess ->
+                    if (isInCall()) endCall()
+                    sess.stopAfterHangup("client_disconnect")
+                }
+                callDoneLatch.get()?.countDown()
             }
-            callDoneLatch.get()?.countDown()
-            closeClient()
+            runCatching { sock.close() }
         }
     }
 

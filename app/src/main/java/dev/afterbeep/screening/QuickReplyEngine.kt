@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -22,12 +23,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 /**
  * Streams either pre-recorded 16 kHz WAV clips (0 ms latency) or live en-IN neural TTS
- * PCM chunks straight into BridgeClient's uplink AudioTrack, with epoch-based barge-in cancel.
+ * WAV output straight into BridgeClient's uplink AudioTrack at paced 20 ms intervals,
+ * with epoch-based barge-in cancel.
  */
 class QuickReplyEngine(
     private val ctx: Context,
@@ -49,14 +50,13 @@ class QuickReplyEngine(
                 tts?.let { engine ->
                     val enIn = Locale("en", "IN")
                     engine.language = enIn
-                    // Prefer local offline neural en-IN voice when installed
                     runCatching {
                         engine.voices
                             ?.filter { it.locale.language == "en" && it.locale.country.equals("IN", true) && !it.isNetworkConnectionRequired }
                             ?.maxByOrNull { it.quality }
                             ?.let { engine.voice = it }
                     }
-                    engine.setSpeechRate(0.98f)
+                    engine.setSpeechRate(0.96f)
                 }
             }
             deferred.complete(ok)
@@ -80,14 +80,10 @@ class QuickReplyEngine(
         }
         streamJob = scope.launch {
             try {
-                val wav = FileInputStream(file).use { it.readBytes() }
-                if (wav.size <= 44) return@launch
-                val srcRate = le32(wav, 24).coerceAtLeast(8000)
-                val srcCh = le16(wav, 22).coerceAtLeast(1)
-                val dataOff = findDataChunk(wav)
-                val raw = wav.copyOfRange(dataOff, wav.size)
-                val pcm16k = normalizeTo16kMono(raw, srcRate, srcCh)
-                streamPcmPaced(pcm16k, epoch)
+                val pcm16k = decodeWavTo16kMono(file)
+                if (pcm16k.isNotEmpty()) {
+                    streamPcmPaced(pcm16k, epoch)
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "playWavFile failed: ${t.message}")
             } finally {
@@ -96,7 +92,11 @@ class QuickReplyEngine(
         }
     }
 
-    /** Synthesizes [text] via on-device en-IN TTS and streams PCM chunks directly to the caller. */
+    /**
+     * Synthesizes [text] via on-device en-IN TTS to a unique temp WAV, resamples smoothly
+     * in one continuous pass to 16 kHz mono PCM16 (avoiding chunk-boundary clicks and
+     * queue-overflow drops), and streams at real-time 20 ms pacing to the caller.
+     */
     fun speakText(text: String, onDone: () -> Unit = {}) {
         val epoch = cancelAndFlush()
         if (text.isBlank()) {
@@ -105,47 +105,50 @@ class QuickReplyEngine(
         }
         warmUpTts()
         streamJob = scope.launch {
-            val ok = withTimeoutOrNull(4_000) { ttsReady.await() } ?: false
-            val engine = tts
-            if (!ok || engine == null) {
-                onDone()
-                return@launch
-            }
-
             val utteranceId = UUID.randomUUID().toString()
-            val finished = CompletableDeferred<Unit>()
-            val ttsRate = AtomicInteger(22_050)
-            val ttsCh = AtomicInteger(1)
+            val wavFile = File(ctx.cacheDir, "tts_$utteranceId.wav")
+            try {
+                val ok = withTimeoutOrNull(4_000) { ttsReady.await() } ?: false
+                val engine = tts
+                if (!ok || engine == null) return@launch
 
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onBeginSynthesis(id: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) {
-                    if (id == utteranceId) {
-                        ttsRate.set(sampleRateInHz.coerceAtLeast(8000))
-                        ttsCh.set(channelCount.coerceAtLeast(1))
+                val synthDone = CompletableDeferred<Boolean>()
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId) synthDone.complete(true)
                     }
-                }
-                override fun onAudioAvailable(id: String?, audio: ByteArray?) {
-                    if (id != utteranceId || audio == null || audio.isEmpty()) return
-                    val pcm16k = normalizeTo16kMono(audio, ttsRate.get(), ttsCh.get())
-                    var off = 0
-                    while (off < pcm16k.size) {
-                        val end = min(off + BridgeProtocol.FRAME_BYTES_20MS, pcm16k.size)
-                        bridge.sendUplinkPcm(pcm16k.copyOfRange(off, end), epoch)
-                        off = end
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId) synthDone.complete(false)
                     }
-                }
-                override fun onDone(id: String?) { if (id == utteranceId) finished.complete(Unit) }
-                @Deprecated("Deprecated in Java")
-                override fun onError(id: String?) { if (id == utteranceId) finished.complete(Unit) }
-            })
+                    override fun onError(id: String?, errorCode: Int) {
+                        Log.w(TAG, "TTS synth error=$errorCode")
+                        if (id == utteranceId) synthDone.complete(false)
+                    }
+                })
 
-            // synthesizeToFile with a temp null-sink triggers onAudioAvailable() without playing on local speaker
-            val sink = File(ctx.cacheDir, "tts_stream.tmp")
-            engine.synthesizeToFile(text, Bundle(), sink, utteranceId)
-            withTimeoutOrNull(15_000) { finished.await() }
-            runCatching { sink.delete() }
-            onDone()
+                val res = engine.synthesizeToFile(text, Bundle(), wavFile, utteranceId)
+                if (res != TextToSpeech.SUCCESS) {
+                    Log.w(TAG, "synthesizeToFile returned $res")
+                    return@launch
+                }
+                val synthOk = withTimeoutOrNull(10_000) { synthDone.await() } ?: false
+                if (!synthOk || !wavFile.exists() || wavFile.length() <= 44) {
+                    Log.w(TAG, "TTS wav missing/empty (ok=$synthOk, len=${wavFile.length()})")
+                    return@launch
+                }
+
+                val pcm16k = decodeWavTo16kMono(wavFile)
+                if (pcm16k.isNotEmpty()) {
+                    streamPcmPaced(pcm16k, epoch)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "speakText failed: ${t.message}")
+            } finally {
+                runCatching { wavFile.delete() }
+                onDone()
+            }
         }
     }
 
@@ -158,26 +161,80 @@ class QuickReplyEngine(
 
     private suspend fun streamPcmPaced(pcm16k: ByteArray, epoch: Int) {
         val frame = BridgeProtocol.FRAME_BYTES_20MS
+        val ctx = currentCoroutineContext()
         var off = 0
-        while (off < pcm16k.size && scope.isActive) {
+        val startNs = System.nanoTime()
+        var frameIdx = 0L
+        while (off < pcm16k.size && ctx.isActive) {
             val end = min(off + frame, pcm16k.size)
             bridge.sendUplinkPcm(pcm16k.copyOfRange(off, end), epoch)
             off = end
-            delay(18) // pace slightly faster than 20ms real-time to avoid underrun without overfilling queue
+            frameIdx++
+            // Pace strictly to wall clock (20 ms per frame, 40 ms initial prefill)
+            val targetNs = startNs + (frameIdx - 2).coerceAtLeast(0) * 20_000_000L
+            val sleepMs = (targetNs - System.nanoTime()) / 1_000_000L
+            if (sleepMs > 0) delay(sleepMs)
         }
     }
 
-    private fun normalizeTo16kMono(pcmBytes: ByteArray, srcRate: Int, srcCh: Int): ByteArray {
-        if (srcRate == BridgeProtocol.SAMPLE_RATE && srcCh == 1) return pcmBytes
-        val frames = (pcmBytes.size / 2) / srcCh
+    private fun decodeWavTo16kMono(file: File): ByteArray {
+        val wav = FileInputStream(file).use { it.readBytes() }
+        if (wav.size <= 44) return ByteArray(0)
+        val audioFormat = le16(wav, 20) // 1 = PCM int, 3 = IEEE float
+        val srcCh = le16(wav, 22).coerceAtLeast(1)
+        val srcRate = le32(wav, 24).coerceAtLeast(8000)
+        val bitsPerSample = le16(wav, 34).coerceAtLeast(16)
+        val (dataOff, dataLen) = findDataChunk(wav)
+        val safeEnd = min(dataOff + dataLen, wav.size)
+        if (safeEnd <= dataOff) return ByteArray(0)
+        val raw = wav.copyOfRange(dataOff, safeEnd)
+        return normalizeTo16kMono(raw, srcRate, srcCh, audioFormat, bitsPerSample)
+    }
+
+    private fun normalizeTo16kMono(
+        pcmBytes: ByteArray,
+        srcRate: Int,
+        srcCh: Int,
+        audioFormat: Int = 1,
+        bitsPerSample: Int = 16,
+    ): ByteArray {
+        if (srcRate == BridgeProtocol.SAMPLE_RATE && srcCh == 1 && audioFormat == 1 && bitsPerSample == 16) {
+            return pcmBytes
+        }
+        val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(2)
+        val frames = (pcmBytes.size / bytesPerSample) / srcCh
         if (frames <= 0) return ByteArray(0)
+
         val mono = ShortArray(frames)
         val bb = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {
-            var sum = 0
-            for (c in 0 until srcCh) sum += bb.short.toInt()
-            mono[i] = (sum / srcCh).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            var sum = 0.0
+            for (c in 0 until srcCh) {
+                val sample = when {
+                    audioFormat == 3 && bitsPerSample == 32 ->
+                        (bb.float.coerceIn(-1f, 1f) * 32767.0)
+                    bitsPerSample == 16 ->
+                        bb.short.toDouble()
+                    bitsPerSample == 32 ->
+                        (bb.int / 65536.0)
+                    else ->
+                        bb.short.toDouble()
+                }
+                sum += sample
+            }
+            mono[i] = (sum / srcCh).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
+
+        if (srcRate == BridgeProtocol.SAMPLE_RATE) {
+            val out = ByteArray(frames * 2)
+            for (i in 0 until frames) {
+                val s = mono[i].toInt()
+                out[2 * i] = (s and 0xff).toByte()
+                out[2 * i + 1] = ((s ushr 8) and 0xff).toByte()
+            }
+            return out
+        }
+
         val outLen = ((frames.toLong() * BridgeProtocol.SAMPLE_RATE) / srcRate).toInt().coerceAtLeast(1)
         val out = ByteArray(outLen * 2)
         val ratio = srcRate.toDouble() / BridgeProtocol.SAMPLE_RATE.toDouble()
@@ -196,16 +253,17 @@ class QuickReplyEngine(
 
     private fun le16(b: ByteArray, o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)
     private fun le32(b: ByteArray, o: Int) = le16(b, o) or (le16(b, o + 2) shl 16)
-    private fun findDataChunk(w: ByteArray): Int {
+
+    private fun findDataChunk(w: ByteArray): Pair<Int, Int> {
         var i = 12
         while (i < w.size - 8) {
             val sz = le32(w, i + 4)
             if (w[i] == 'd'.code.toByte() && w[i + 1] == 'a'.code.toByte() &&
                 w[i + 2] == 't'.code.toByte() && w[i + 3] == 'a'.code.toByte()
-            ) return i + 8
-            i += 8 + sz + (sz and 1)
+            ) return (i + 8) to sz.coerceAtLeast(0)
+            i += 8 + sz.coerceAtLeast(0) + (sz and 1)
         }
-        return 44
+        return 44 to (w.size - 44).coerceAtLeast(0)
     }
 
     companion object {

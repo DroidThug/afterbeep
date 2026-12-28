@@ -33,7 +33,7 @@ class DuplexAudioSession(
     private val flushRequested = AtomicBoolean(false)
 
     private data class UplinkChunk(val epoch: Int, val pcm: ByteArray)
-    private val uplinkQueue = ArrayBlockingQueue<UplinkChunk>(64)
+    private val uplinkQueue = ArrayBlockingQueue<UplinkChunk>(256)
 
     @Volatile private var savedAudio: SavedAudioState? = null
     @Volatile private var audioTrack: AudioTrack? = null
@@ -108,10 +108,9 @@ class DuplexAudioSession(
     private fun stopStreams() {
         if (!active.compareAndSet(true, false)) return
         uplinkQueue.clear()
-        captureThread?.interrupt()
-        playbackThread?.interrupt()
-        runCatching { captureThread?.join(500) }
-        runCatching { playbackThread?.join(500) }
+        val me = Thread.currentThread()
+        captureThread?.let { if (it !== me) { it.interrupt(); runCatching { it.join(500) } } }
+        playbackThread?.let { if (it !== me) { it.interrupt(); runCatching { it.join(500) } } }
         runCatching {
             audioTrack?.let {
                 it.pause()

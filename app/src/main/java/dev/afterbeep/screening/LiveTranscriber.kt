@@ -14,12 +14,16 @@ import android.speech.SpeechRecognizer
 import android.util.Log
 import dev.afterbeep.engine.bridge.BridgeProtocol
 import java.io.OutputStream
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Pipes raw 16 kHz mono PCM16 downlink audio from the shell bridge directly into Android 13+'s
- * on-device SpeechRecognizer via EXTRA_AUDIO_SOURCE (ParcelFileDescriptor pipe) for live en-IN
- * transcription with zero bundled model weights.
+ * Pipes raw 16 kHz mono PCM16 downlink audio from the shell bridge into Android 13+'s
+ * on-device SpeechRecognizer via EXTRA_AUDIO_SOURCE (ParcelFileDescriptor pipe).
+ *
+ * Uses a bounded drop-oldest queue + dedicated writer thread so a stalled or restarting
+ * SpeechRecognizer can never block BridgeClient's socket read loop.
  */
 class LiveTranscriber(
     private val ctx: Context,
@@ -30,32 +34,54 @@ class LiveTranscriber(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
     private val speechSeen = AtomicBoolean(false)
+    private val pcmQueue = ArrayBlockingQueue<ByteArray>(64)
 
     @Volatile private var recognizer: SpeechRecognizer? = null
     @Volatile private var pipeRead: ParcelFileDescriptor? = null
     @Volatile private var pipeWrite: ParcelFileDescriptor? = null
     @Volatile private var pipeOut: OutputStream? = null
+    @Volatile private var writerThread: Thread? = null
+    private var consecutiveErrors = 0
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         speechSeen.set(false)
+        consecutiveErrors = 0
+        pcmQueue.clear()
+        writerThread = Thread(::pipeWriterLoop, "transcriber-pipe").apply {
+            isDaemon = true
+            start()
+        }
         mainHandler.post { startSessionLocked() }
     }
 
-    /** Called from BridgeClient IO thread for each 20 ms downlink PCM frame. */
+    /** Non-blocking: called from BridgeClient IO thread for each 20 ms downlink PCM frame. */
     fun feedPcm(pcm: ByteArray) {
         if (!running.get()) return
-        val out = pipeOut ?: return
-        runCatching {
-            out.write(pcm)
-        }.onFailure {
-            // Pipe closed during recognizer restart; next restart replaces pipeOut
+        while (!pcmQueue.offer(pcm)) {
+            pcmQueue.poll()
         }
     }
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        pcmQueue.clear()
+        writerThread?.interrupt()
+        writerThread = null
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post { teardownSessionLocked() }
+    }
+
+    private fun pipeWriterLoop() {
+        while (running.get()) {
+            try {
+                val frame = pcmQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                val out = pipeOut ?: continue
+                runCatching { out.write(frame) }
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
     }
 
     private fun startSessionLocked() {
@@ -78,7 +104,9 @@ class LiveTranscriber(
             recognizer = sr
 
             sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    consecutiveErrors = 0
+                }
                 override fun onBeginningOfSpeech() {
                     if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
                 }
@@ -93,6 +121,7 @@ class LiveTranscriber(
                         ?.trim()
                         .orEmpty()
                     if (text.isNotEmpty()) {
+                        consecutiveErrors = 0
                         if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
                         onPartial(text)
                     }
@@ -105,6 +134,7 @@ class LiveTranscriber(
                         ?.trim()
                         .orEmpty()
                     if (text.isNotEmpty()) {
+                        consecutiveErrors = 0
                         if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
                         onFinal(text)
                     }
@@ -115,7 +145,13 @@ class LiveTranscriber(
                 override fun onError(error: Int) {
                     Log.d(TAG, "SpeechRecognizer onError=$error")
                     onPartial("")
-                    if (running.get()) mainHandler.postDelayed({ startSessionLocked() }, 250)
+                    val fatal = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                        error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                        error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                    if (fatal || !running.get()) return
+                    consecutiveErrors++
+                    val backoffMs = (250L * consecutiveErrors.coerceAtMost(8))
+                    mainHandler.postDelayed({ startSessionLocked() }, backoffMs)
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) {}

@@ -163,10 +163,16 @@ class BridgeClient(private val dataDir: File) {
         send(BridgeProtocol.OP_CMD_HANGUP)
     }
 
+    private val sendExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "bridge-client-tx").apply { isDaemon = true }
+    }
+
     private fun send(op: Byte, epoch: Int = 0, payload: ByteArray = BridgeProtocol.EMPTY) {
-        val o = out ?: return
-        runCatching { BridgeProtocol.writeFrame(o, op, epoch, payload) }
-            .onFailure { Log.w(TAG, "Bridge send failed (op=$op): ${it.message}") }
+        sendExecutor.execute {
+            val o = out ?: return@execute
+            runCatching { BridgeProtocol.writeFrame(o, op, epoch, payload) }
+                .onFailure { Log.w(TAG, "Bridge send failed (op=$op): ${it.message}") }
+        }
     }
 
     companion object {

@@ -180,12 +180,6 @@ private fun FullScreenScreeningUi(
             )
             .clickable(interactionSource = null, indication = null, onClick = onTapCanvas)
     ) {
-        // Native AGSL Luma Veil shimmer before first caller speech reveals
-        LumaVeilBackdrop(
-            intensity = veilAlpha,
-            warmTint = warmTheme,
-        )
-
         Column(
             Modifier
                 .fillMaxSize()
@@ -284,22 +278,50 @@ private fun FullScreenScreeningUi(
                     }
                 }
 
-                // Live streaming partial text or Listening… indicator
+                // Pre-reveal Luma Veil shimmer card before first caller speech, then live partial/status text
                 item {
-                    val liveText = when {
-                        state.partialText.isNotBlank() -> state.partialText + "…"
-                        state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
-                        state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
-                        state.earPeekEnabled -> "Listening in (mic muted)…"
-                        else -> "Listening…"
+                    if (veilAlpha > 0.01f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(0.92f)
+                                .height(116.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .border(1.dp, glassBorder, RoundedCornerShape(22.dp))
+                        ) {
+                            LumaVeilBackdrop(
+                                intensity = veilAlpha,
+                                warmTint = warmTheme,
+                            )
+                            Text(
+                                text = when (state.phase) {
+                                    ScreeningPhase.GREETING -> "Playing greeting…"
+                                    ScreeningPhase.SPEAKING -> "Speaking reply…"
+                                    else -> "Listening for caller…"
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.74f * (veilAlpha / 0.72f).coerceIn(0f, 1f)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                            )
+                        }
+                    } else {
+                        val liveText = when {
+                            state.partialText.isNotBlank() -> state.partialText + "…"
+                            state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
+                            state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
+                            state.earPeekEnabled -> "Listening in (mic muted)…"
+                            else -> "Listening…"
+                        }
+                        Text(
+                            text = liveText,
+                            fontSize = if (state.partialText.isNotBlank()) 18.sp else 14.sp,
+                            lineHeight = 25.sp,
+                            color = Color.White.copy(alpha = if (state.partialText.isNotBlank()) 0.80f else 0.52f),
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                        )
                     }
-                    Text(
-                        text = liveText,
-                        fontSize = if (state.partialText.isNotBlank()) 18.sp else 14.sp,
-                        lineHeight = 25.sp,
-                        color = Color.White.copy(alpha = if (state.partialText.isNotBlank()) 0.80f else 0.52f),
-                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
-                    )
                 }
             }
 
