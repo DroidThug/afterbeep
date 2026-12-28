@@ -40,8 +40,8 @@ class VoicemailRepository(private val ctx: Context) {
     val settings = SettingsStore(ctx)
 
     private val statePrefs = ctx.getSharedPreferences("vm_state", Context.MODE_PRIVATE)
-    private val nameCache = HashMap<String, String?>()
-    private val waveCache = HashMap<String, FloatArray>()
+    private val nameCache = java.util.Collections.synchronizedMap(HashMap<String, String?>())
+    private val waveCache = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
 
     private val _messages = MutableStateFlow<List<Voicemail>>(emptyList())
     val messages: StateFlow<List<Voicemail>> = _messages.asStateFlow()

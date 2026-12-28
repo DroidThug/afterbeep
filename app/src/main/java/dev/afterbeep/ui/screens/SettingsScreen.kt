@@ -54,10 +54,12 @@ fun SettingsScreen(vm: MainViewModel) {
     val error by vm.lastError.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     var pendingContactsToggle by remember { mutableStateOf<String?>(null) }
-    val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
         val which = pendingContactsToggle
         pendingContactsToggle = null
-        if (granted) {
+        val contactsOk = results[Manifest.permission.READ_CONTACTS] == true ||
+            ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (contactsOk) {
             vm.updateSettings {
                 when (which) {
                     "liveScreenUnknown" -> it.copy(liveScreenUnknown = true)
@@ -161,7 +163,7 @@ fun SettingsScreen(vm: MainViewModel) {
             ToggleRow("Favourites ring through", "Starred contacts always ring — never sent to voicemail", s.starredRingThrough) { v ->
                 if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     pendingContactsToggle = "starredRingThrough"
-                    contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                    contactsPerm.launch(arrayOf(Manifest.permission.READ_CONTACTS))
                 } else vm.updateSettings { it.copy(starredRingThrough = v) }
             }
             Divider()
@@ -177,16 +179,20 @@ fun SettingsScreen(vm: MainViewModel) {
         SectionLabel("Live Screening (Beta)")
         Card(padding = 6.dp) {
             ToggleRow("Live-screen unknown callers", "Opt-in: silently answer unsaved numbers, show live transcript, then ring to take over", s.liveScreenUnknown) { v ->
-                if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                val needContacts = ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (v && (needContacts || needMic)) {
                     pendingContactsToggle = "liveScreenUnknown"
-                    contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                    contactsPerm.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO))
                 } else vm.updateSettings { it.copy(liveScreenUnknown = v) }
             }
             Divider()
             ToggleRow("Live-screen saved contacts", "Opt-in: also live-screen non-starred saved contacts", s.liveScreenKnown) { v ->
-                if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                val needContacts = ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (v && (needContacts || needMic)) {
                     pendingContactsToggle = "liveScreenKnown"
-                    contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                    contactsPerm.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO))
                 } else vm.updateSettings { it.copy(liveScreenKnown = v) }
             }
             Divider()

@@ -135,13 +135,14 @@ private fun FullScreenScreeningUi(
     var customText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    // Live call duration timer
+    // Live call duration timer anchored to call start so minimize/reopen preserves elapsed time
     var elapsedSec by remember { mutableIntStateOf(0) }
-    LaunchedEffect(state.active) {
-        elapsedSec = 0
+    LaunchedEffect(state.active, state.startedAtMs) {
         while (state.active) {
+            elapsedSec = if (state.startedAtMs > 0L) {
+                ((System.currentTimeMillis() - state.startedAtMs) / 1000L).toInt().coerceAtLeast(0)
+            } else 0
             delay(1000)
-            elapsedSec++
         }
     }
 

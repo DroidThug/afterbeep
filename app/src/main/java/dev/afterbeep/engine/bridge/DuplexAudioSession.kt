@@ -18,8 +18,10 @@ import kotlin.math.max
 
 /**
  * Full-duplex audio session running inside the shell-uid daemon for a single screened call.
- * Keeps AudioRecord (VOICE_DOWNLINK) and AudioTrack (TYPE_TELEPHONY -> in_call_music) open
- * concurrently for real-time transcription, <120ms barge-in flushing, Ear-Peek, and live takeover.
+ *
+ * Keeps AudioRecord (VOICE_DOWNLINK) open for the whole call, and lazily opens/releases the
+ * Qualcomm in_call_music AudioTrack (TYPE_TELEPHONY) per utterance (and recreates automatically
+ * on ERROR_DEAD_OBJECT / -6) so pause/flush or idle starvation never kills the HAL session.
  */
 class DuplexAudioSession(
     private val router: AudioRouter,
@@ -46,15 +48,11 @@ class DuplexAudioSession(
         if (!active.compareAndSet(false, true)) return
         savedAudio = router.enterScreeningMode(silenceLocal)
 
-        val track = buildUplinkTrack()
-        audioTrack = track
-        track.play()
-
         captureThread = Thread(::captureLoop, "bridge-rx").apply {
             priority = Thread.MAX_PRIORITY
             start()
         }
-        playbackThread = Thread({ playbackLoop(track) }, "bridge-tx").apply {
+        playbackThread = Thread(::playbackLoop, "bridge-tx").apply {
             priority = Thread.MAX_PRIORITY
             start()
         }
@@ -67,20 +65,11 @@ class DuplexAudioSession(
         }
     }
 
-    /** Instant barge-in cancellation: drops stale frames and flushes AudioTrack HAL buffer. */
+    /** Instant barge-in cancellation: drops stale frames and signals playbackLoop to reset the track cleanly. */
     fun flushUplink(newEpoch: Int) {
         validEpoch.updateAndGet { max(it, newEpoch) }
         uplinkQueue.clear()
         flushRequested.set(true)
-        runCatching {
-            audioTrack?.let { t ->
-                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    t.pause()
-                    t.flush()
-                    t.play()
-                }
-            }
-        }
     }
 
     fun setLocalRxMuted(muted: Boolean) {
@@ -111,18 +100,10 @@ class DuplexAudioSession(
         val me = Thread.currentThread()
         captureThread?.let { if (it !== me) { it.interrupt(); runCatching { it.join(500) } } }
         playbackThread?.let { if (it !== me) { it.interrupt(); runCatching { it.join(500) } } }
-        runCatching {
-            audioTrack?.let {
-                it.pause()
-                it.flush()
-                it.stop()
-                it.release()
-            }
-        }
-        audioTrack = null
+        releaseTrack()
     }
 
-    private fun buildUplinkTrack(): AudioTrack {
+    private fun openUplinkTrack(): AudioTrack {
         val fmt = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(BridgeProtocol.SAMPLE_RATE)
@@ -133,7 +114,7 @@ class DuplexAudioSession(
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        val bufSize = max(minBuf * 2, BridgeProtocol.FRAME_BYTES_20MS * 4)
+        val bufSize = max(minBuf * 4, BridgeProtocol.FRAME_BYTES_20MS * 8)
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -145,8 +126,23 @@ class DuplexAudioSession(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setBufferSizeInBytes(bufSize)
             .build()
-        router.findTelephonyTxDevice()?.let { track.setPreferredDevice(it) }
+        val tx = router.findTelephonyTxDevice()
+        val pref = tx != null && track.setPreferredDevice(tx)
+        track.play()
+        audioTrack = track
+        log("uplink track opened preferred=$pref routed=${track.routedDevice?.type}")
         return track
+    }
+
+    private fun releaseTrack() {
+        val t = audioTrack
+        audioTrack = null
+        if (t != null) {
+            runCatching {
+                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()
+                t.release()
+            }
+        }
     }
 
     private fun captureLoop() {
@@ -195,36 +191,62 @@ class DuplexAudioSession(
         } finally {
             runCatching { rec.stop(); rec.release() }
             if (callerHungUp && active.get()) {
-                // Cleanly restore audio on caller hangup
                 stopAfterHangup("caller_hangup")
             }
         }
     }
 
-    private fun playbackLoop(track: AudioTrack) {
+    private fun playbackLoop() {
+        var lastWriteMs = 0L
         try {
             while (active.get()) {
-                val chunk = uplinkQueue.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                if (flushRequested.getAndSet(false)) {
+                    releaseTrack()
+                }
+                val chunk = uplinkQueue.poll(60, TimeUnit.MILLISECONDS)
+                if (chunk == null) {
+                    // Release idle in_call_music track after 350 ms of silence so HAL never kills it
+                    if (audioTrack != null && System.currentTimeMillis() - lastWriteMs > 350) {
+                        releaseTrack()
+                    }
+                    continue
+                }
                 if (chunk.epoch < validEpoch.get()) continue
-                if (flushRequested.getAndSet(false)) continue
 
+                var track = audioTrack ?: openUplinkTrack()
                 var offset = 0
+                var retriedDead = false
                 while (offset < chunk.pcm.size && active.get() && chunk.epoch >= validEpoch.get()) {
+                    if (flushRequested.getAndSet(false)) {
+                        releaseTrack()
+                        break
+                    }
                     val written = track.write(
                         chunk.pcm,
                         offset,
                         chunk.pcm.size - offset,
                         AudioTrack.WRITE_BLOCKING,
                     )
+                    if (written == AudioTrack.ERROR_DEAD_OBJECT && !retriedDead) {
+                        log("AudioTrack DEAD_OBJECT (-6) -> recreating uplink track")
+                        retriedDead = true
+                        releaseTrack()
+                        track = openUplinkTrack()
+                        continue
+                    }
                     if (written < 0) {
                         log("AudioTrack write error: $written")
+                        releaseTrack()
                         break
                     }
                     offset += written
+                    lastWriteMs = System.currentTimeMillis()
                 }
             }
         } catch (_: InterruptedException) {
             // normal shutdown
+        } finally {
+            releaseTrack()
         }
     }
 

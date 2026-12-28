@@ -34,6 +34,7 @@ enum class ScreeningPhase { IDLE, ANSWERING, GREETING, LISTENING, SPEAKING }
 
 data class ScreeningUiState(
     val active: Boolean = false,
+    val startedAtMs: Long = 0L,
     val callerNumber: String = "",
     val callerName: String? = null,
     val isTrai1600: Boolean = false,
@@ -87,7 +88,12 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         when (ev) {
             is BridgeEvent.CallRinging -> onCallRinging(ev.number)
             is BridgeEvent.CallAnswered -> onCallAnswered()
-            is BridgeEvent.DownlinkPcm -> transcriber?.feedPcm(ev.pcm)
+            is BridgeEvent.DownlinkPcm -> {
+                // Avoid feeding greeting sidetone/echo into SpeechRecognizer while opening greeting plays
+                if (_state.value.phase != ScreeningPhase.GREETING) {
+                    transcriber?.feedPcm(ev.pcm)
+                }
+            }
             is BridgeEvent.CallEnded -> onCallEnded()
         }
     }
@@ -98,6 +104,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         val name = repo.lookupName(number)
         _state.value = ScreeningUiState(
             active = true,
+            startedAtMs = System.currentTimeMillis(),
             callerNumber = number,
             callerName = name,
             isTrai1600 = is1600,

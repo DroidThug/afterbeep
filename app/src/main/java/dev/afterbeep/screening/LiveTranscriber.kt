@@ -107,9 +107,7 @@ class LiveTranscriber(
                 override fun onReadyForSpeech(params: Bundle?) {
                     consecutiveErrors = 0
                 }
-                override fun onBeginningOfSpeech() {
-                    if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
-                }
+                override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
@@ -122,7 +120,7 @@ class LiveTranscriber(
                         .orEmpty()
                     if (text.isNotEmpty()) {
                         consecutiveErrors = 0
-                        if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
+                        if (text.length >= 2 && speechSeen.compareAndSet(false, true)) onFirstSpeech()
                         onPartial(text)
                     }
                 }
@@ -135,7 +133,7 @@ class LiveTranscriber(
                         .orEmpty()
                     if (text.isNotEmpty()) {
                         consecutiveErrors = 0
-                        if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
+                        if (text.length >= 2 && speechSeen.compareAndSet(false, true)) onFirstSpeech()
                         onFinal(text)
                     }
                     onPartial("")
@@ -143,12 +141,16 @@ class LiveTranscriber(
                 }
 
                 override fun onError(error: Int) {
-                    Log.d(TAG, "SpeechRecognizer onError=$error")
                     onPartial("")
                     val fatal = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
                         error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                         error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
-                    if (fatal || !running.get()) return
+                    if (fatal) {
+                        Log.w(TAG, "SpeechRecognizer fatal error=$error (check RECORD_AUDIO permission / en-IN pack)")
+                        return
+                    }
+                    Log.d(TAG, "SpeechRecognizer onError=$error")
+                    if (!running.get()) return
                     consecutiveErrors++
                     val backoffMs = (250L * consecutiveErrors.coerceAtMost(8))
                     mainHandler.postDelayed({ startSessionLocked() }, backoffMs)
