@@ -39,6 +39,7 @@ class BridgeServer(
     private val clientSocket = AtomicReference<Socket?>(null)
     private val clientOut = AtomicReference<DataOutputStream?>(null)
     private val activeSession = AtomicReference<DuplexAudioSession?>(null)
+    private val answeringInProgress = AtomicBoolean(false)
     private val callDoneLatch = AtomicReference<CountDownLatch?>(null)
     private val authTokenBytes: ByteArray = generateToken().toByteArray(Charsets.UTF_8)
 
@@ -72,9 +73,9 @@ class BridgeServer(
         val latch = CountDownLatch(1)
         callDoneLatch.set(latch)
         try {
-            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_RINGING, 0, number.toByteArray(Charsets.UTF_8))
+            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_RINGING, BridgeProtocol.RING_MODE_AUTO, number.toByteArray(Charsets.UTF_8))
             while (latch.count > 0) {
-                if (activeSession.get() == null && !isRinging() && !isInCall()) {
+                if (activeSession.get() == null && !answeringInProgress.get() && !isRinging() && !isInCall()) {
                     runCatching {
                         BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ENDED, 0, "ring_ended".toByteArray())
                     }
@@ -85,6 +86,52 @@ class BridgeServer(
             return true
         } catch (t: Throwable) {
             log("bridge handleIncomingCall error: $t")
+            return false
+        } finally {
+            callDoneLatch.set(null)
+            activeSession.getAndSet(null)?.stopAfterHangup("cleanup")
+        }
+    }
+
+    /**
+     * Pixel-style manual screening offer: lets the phone ring normally while showing a "Screen call"
+     * button on the app. If the user taps Screen call before [waitUntilMs], blocks until screening ends
+     * and returns true. If the user answers/declines on the dialer, returns true. If [waitUntilMs]
+     * elapses with no tap, cancels the offer and returns false so Engine falls through to voicemail.
+     */
+    fun offerManualScreening(number: String, waitUntilMs: Long): Boolean {
+        val out = clientOut.get() ?: return false
+        val latch = CountDownLatch(1)
+        callDoneLatch.set(latch)
+        try {
+            BridgeProtocol.writeFrame(
+                out,
+                BridgeProtocol.OP_CALL_RINGING,
+                BridgeProtocol.RING_MODE_MANUAL_OFFER,
+                number.toByteArray(Charsets.UTF_8),
+            )
+            while (latch.count > 0) {
+                if (activeSession.get() == null && !answeringInProgress.get()) {
+                    if (!isRinging()) {
+                        log("manual screen offer ended: picked up / declined / caller hung up")
+                        runCatching {
+                            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ENDED, 0, "ring_ended".toByteArray())
+                        }
+                        return true
+                    }
+                    if (System.currentTimeMillis() >= waitUntilMs) {
+                        log("manual screen offer expired -> falling through to voicemail")
+                        runCatching {
+                            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ENDED, 0, "voicemail_fallback".toByteArray())
+                        }
+                        return false
+                    }
+                }
+                latch.await(200, TimeUnit.MILLISECONDS)
+            }
+            return true
+        } catch (t: Throwable) {
+            log("bridge offerManualScreening error: $t")
             return false
         } finally {
             callDoneLatch.set(null)
@@ -187,25 +234,29 @@ class BridgeServer(
     }
 
     private fun startScreeningSession(out: DataOutputStream, silenceLocal: Boolean) {
-        if (activeSession.get() != null) return
-        acceptCall()
-        waitForInCallMode()
-        val session = DuplexAudioSession(
-            router = router,
-            socketOut = out,
-            isInCall = isInCall,
-            onEnded = { reason ->
-                runCatching {
-                    BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ENDED, 0, reason.toByteArray(Charsets.UTF_8))
-                }
-                callDoneLatch.get()?.countDown()
-            },
-            log = log,
-        )
-        activeSession.set(session)
-        session.start(silenceLocal)
-        BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ANSWERED)
-        log("bridge: screening session active (silenceLocal=$silenceLocal)")
+        if (activeSession.get() != null || !answeringInProgress.compareAndSet(false, true)) return
+        try {
+            acceptCall()
+            waitForInCallMode()
+            val session = DuplexAudioSession(
+                router = router,
+                socketOut = out,
+                isInCall = isInCall,
+                onEnded = { reason ->
+                    runCatching {
+                        BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ENDED, 0, reason.toByteArray(Charsets.UTF_8))
+                    }
+                    callDoneLatch.get()?.countDown()
+                },
+                log = log,
+            )
+            activeSession.set(session)
+            session.start(silenceLocal)
+            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ANSWERED)
+            log("bridge: screening session active (silenceLocal=$silenceLocal)")
+        } finally {
+            answeringInProgress.set(false)
+        }
     }
 
     private fun writeBridgeInfo(port: Int) {

@@ -59,7 +59,9 @@ fun SettingsScreen(vm: MainViewModel) {
         pendingContactsToggle = null
         val contactsOk = results[Manifest.permission.READ_CONTACTS] == true ||
             ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (contactsOk) {
+        if (which == "manualScreenOffer") {
+            vm.updateSettings { it.copy(manualScreenOffer = true) }
+        } else if (contactsOk) {
             vm.updateSettings {
                 when (which) {
                     "liveScreenUnknown" -> it.copy(liveScreenUnknown = true)
@@ -178,7 +180,19 @@ fun SettingsScreen(vm: MainViewModel) {
 
         SectionLabel("Live Screening (Beta)")
         Card(padding = 6.dp) {
-            ToggleRow("Live-screen unknown callers", "Opt-in: silently answer unsaved numbers, show live transcript, then ring to take over", s.liveScreenUnknown) { v ->
+            ToggleRow(
+                "Show “Screen call” button when ringing",
+                "Opt-in: pops a Screen call button while your phone rings normally so you can choose per call",
+                s.manualScreenOffer,
+            ) { v ->
+                val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (v && needMic) {
+                    pendingContactsToggle = "manualScreenOffer"
+                    contactsPerm.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                } else vm.updateSettings { it.copy(manualScreenOffer = v) }
+            }
+            Divider()
+            ToggleRow("Live-screen unknown callers", "Opt-in: auto-answer unsaved numbers silently, show live transcript, then ring to take over", s.liveScreenUnknown) { v ->
                 val needContacts = ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
                 val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (v && (needContacts || needMic)) {
@@ -187,7 +201,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 } else vm.updateSettings { it.copy(liveScreenUnknown = v) }
             }
             Divider()
-            ToggleRow("Live-screen saved contacts", "Opt-in: also live-screen non-starred saved contacts", s.liveScreenKnown) { v ->
+            ToggleRow("Live-screen saved contacts", "Opt-in: also auto-screen non-starred saved contacts", s.liveScreenKnown) { v ->
                 val needContacts = ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
                 val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (v && (needContacts || needMic)) {
@@ -203,6 +217,22 @@ fun SettingsScreen(vm: MainViewModel) {
                 s.screeningSheetStyle == "coloros",
             ) { v ->
                 vm.updateSettings { it.copy(screeningSheetStyle = if (v) "coloros" else "afterbeep") }
+            }
+        }
+        Card {
+            Text("Live screening alerts", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+            Text(
+                "Turn on Banners and Lock screen for Live call screening so the Screen call button and screening overlay pop up reliably on ColorOS.",
+                style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
+            )
+            Spacer(Modifier.height(12.dp))
+            GhostButton("Screening notification settings") {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, dev.afterbeep.AfterbeepApp.CH_SCREENING)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
         }
 

@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
 import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.data.AppSettings
 import dev.afterbeep.engine.bridge.BridgeEvent
 import dev.afterbeep.engine.routing.CallRouter
 import dev.afterbeep.ui.ScreeningActivity
@@ -30,7 +31,7 @@ data class QuickReplyChip(
     val spokenText: String,
 )
 
-enum class ScreeningPhase { IDLE, ANSWERING, GREETING, LISTENING, SPEAKING }
+enum class ScreeningPhase { IDLE, RINGING_OFFER, ANSWERING, GREETING, LISTENING, SPEAKING }
 
 data class ScreeningUiState(
     val active: Boolean = false,
@@ -49,7 +50,7 @@ data class ScreeningUiState(
 
 /**
  * Coordinates live call screening between the shell BridgeClient, LiveTranscriber,
- * QuickReplyEngine, ScreeningService notification, and ScreeningActivity bottom sheet.
+ * QuickReplyEngine, ScreeningService notification, and ScreeningActivity.
  */
 class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -57,6 +58,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val repo get() = app.repository
     private val replies = QuickReplyEngine(app, bridge)
     private val repliesDir: File get() = File(repo.dataDir, "replies").also { it.mkdirs() }
+    private val screeningOpenerWav: File get() = File(repo.dataDir, "screening_opener.wav")
 
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
@@ -72,10 +74,10 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     )
 
     init {
-        // Connect bridge only when live screening is enabled (zero idle overhead otherwise)
+        // Connect bridge only when live screening or manual screen offer is enabled (zero idle overhead otherwise)
         scope.launch {
             repo.settings.state.collect { s ->
-                val wantBridge = s.liveScreenUnknown || s.liveScreenKnown || s.liveScreenContactsJson.length > 2
+                val wantBridge = s.manualScreenOffer || s.liveScreenUnknown || s.liveScreenKnown || s.liveScreenContactsJson.length > 2
                 if (wantBridge) bridge.start() else bridge.stop()
             }
         }
@@ -86,7 +88,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     private fun handleEvent(ev: BridgeEvent) {
         when (ev) {
-            is BridgeEvent.CallRinging -> onCallRinging(ev.number)
+            is BridgeEvent.CallRinging -> onCallRinging(ev.number, ev.manualOffer)
             is BridgeEvent.CallAnswered -> onCallAnswered()
             is BridgeEvent.DownlinkPcm -> {
                 // Avoid feeding greeting sidetone/echo into SpeechRecognizer while opening greeting plays
@@ -98,7 +100,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         }
     }
 
-    private fun onCallRinging(number: String) {
+    private fun onCallRinging(number: String, manualOffer: Boolean) {
         val digits = CallRouter.normalizeIndiaDigits(number)
         val is1600 = repo.settings.state.value.tagTrai1600 && CallRouter.isTrai1600Service(digits)
         val name = repo.lookupName(number)
@@ -108,10 +110,21 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             callerNumber = number,
             callerName = name,
             isTrai1600 = is1600,
-            phase = ScreeningPhase.ANSWERING,
+            phase = if (manualOffer) ScreeningPhase.RINGING_OFFER else ScreeningPhase.ANSWERING,
         )
         replies.warmUpTts()
         ScreeningService.start(app)
+        if (!manualOffer) {
+            bridge.answerCall(silenceLocal = repo.settings.state.value.silenceLocal)
+        }
+    }
+
+    /** Called when the user taps the Pixel-style "Screen call" notification button while ringing. */
+    fun acceptManualScreening() {
+        val cur = _state.value
+        if (!cur.active || cur.phase != ScreeningPhase.RINGING_OFFER) return
+        _state.update { it.copy(phase = ScreeningPhase.ANSWERING, startedAtMs = System.currentTimeMillis()) }
+        ScreeningService.updateNotification(app)
         bridge.answerCall(silenceLocal = repo.settings.state.value.silenceLocal)
     }
 
@@ -137,15 +150,18 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         )
         transcriber = tr
         tr.start()
+        ScreeningService.updateNotification(app)
         launchScreeningSheet()
 
-        val greetingWav = repo.greetingFile
-        if (greetingWav.exists()) {
-            replies.playWavFile(greetingWav) {
+        // Use dedicated screening opener (never accidentally play the voicemail "after the beep" greeting.wav)
+        if (screeningOpenerWav.exists()) {
+            _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, "(Screening opener played)")) }
+            replies.playWavFile(screeningOpenerWav) {
                 _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
             }
         } else {
-            val prompt = "Hi, could you tell me your name and why you're calling?"
+            val prompt = repo.settings.state.value.screeningOpenerText
+                .ifBlank { AppSettings.DEFAULT_SCREENING_OPENER }
             _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, prompt)) }
             replies.speakText(prompt) {
                 _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }

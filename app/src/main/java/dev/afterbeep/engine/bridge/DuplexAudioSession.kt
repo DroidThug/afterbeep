@@ -205,8 +205,8 @@ class DuplexAudioSession(
                 }
                 val chunk = uplinkQueue.poll(60, TimeUnit.MILLISECONDS)
                 if (chunk == null) {
-                    // Release idle in_call_music track after 350 ms of silence so HAL never kills it
-                    if (audioTrack != null && System.currentTimeMillis() - lastWriteMs > 350) {
+                    // Release idle in_call_music track after 700 ms so the HAL buffer finishes draining without clipping
+                    if (audioTrack != null && System.currentTimeMillis() - lastWriteMs > 700) {
                         releaseTrack()
                     }
                     continue

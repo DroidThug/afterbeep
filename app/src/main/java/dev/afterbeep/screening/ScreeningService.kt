@@ -15,8 +15,9 @@ import dev.afterbeep.R
 import dev.afterbeep.ui.ScreeningActivity
 
 /**
- * Active-call-only foreground service (zero idle overhead) that posts the interactive
- * Live Screening notification with Answer Live, Ear-Peek (Listen In), and Hang Up controls.
+ * Active-call-only foreground service (zero idle overhead) that posts either:
+ *  - A Pixel-style "Screen call" heads-up offer while the phone rings normally (RINGING_OFFER), or
+ *  - The interactive Live Screening notification with Answer Live, Listen In, and Hang Up controls.
  */
 class ScreeningService : Service() {
 
@@ -25,6 +26,10 @@ class ScreeningService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val coord = AfterbeepApp.instance.screening
         when (intent?.action) {
+            ACTION_START_SCREENING -> {
+                coord.acceptManualScreening()
+                return START_NOT_STICKY
+            }
             ACTION_ANSWER_LIVE -> {
                 coord.answerLive()
                 return START_NOT_STICKY
@@ -50,6 +55,7 @@ class ScreeningService : Service() {
 
     companion object {
         const val NOTIF_ID = 42
+        const val ACTION_START_SCREENING = "dev.afterbeep.SCREEN_START"
         const val ACTION_ANSWER_LIVE = "dev.afterbeep.SCREEN_ANSWER_LIVE"
         const val ACTION_TOGGLE_PEEK = "dev.afterbeep.SCREEN_TOGGLE_PEEK"
         const val ACTION_HANGUP = "dev.afterbeep.SCREEN_HANGUP"
@@ -73,6 +79,34 @@ class ScreeningService : Service() {
         }
 
         fun buildNotification(ctx: Context, s: ScreeningUiState): Notification {
+            if (s.phase == ScreeningPhase.RINGING_OFFER) {
+                // Use PendingIntent.getActivity so tapping "Screen call" is 100% exempt from Android 14+ BAL
+                val screenPi = PendingIntent.getActivity(
+                    ctx, 104,
+                    Intent(ctx, ScreeningActivity::class.java)
+                        .putExtra(ScreeningActivity.EXTRA_START_MANUAL_SCREENING, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val title = buildString {
+                    append("Incoming · ")
+                    append(s.displayName)
+                    if (s.isTrai1600) append(" (Bank/Service)")
+                }
+                return NotificationCompat.Builder(ctx, AfterbeepApp.CH_SCREENING)
+                    .setSmallIcon(R.drawable.ic_stat_beep)
+                    .setColor(0xFFFF8A4C.toInt())
+                    .setContentTitle(title)
+                    .setContentText("Tap Screen call to let Afterbeep ask who's calling")
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(screenPi)
+                    .addAction(R.drawable.ic_stat_beep, "Screen call", screenPi)
+                    .build()
+            }
+
             val openIntent = PendingIntent.getActivity(
                 ctx, 100,
                 Intent(ctx, ScreeningActivity::class.java)
@@ -86,7 +120,7 @@ class ScreeningService : Service() {
             val latestLine = s.partialText.ifBlank {
                 s.transcript.lastOrNull { it.fromCaller }?.text
                     ?: when (s.phase) {
-                        ScreeningPhase.GREETING -> "Playing greeting…"
+                        ScreeningPhase.GREETING -> "Playing screening opener…"
                         ScreeningPhase.SPEAKING -> "Speaking reply…"
                         else -> "Screening call silently…"
                     }

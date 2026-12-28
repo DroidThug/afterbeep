@@ -44,6 +44,11 @@ object AudioImporter {
             val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
             var srcRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var srcChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var pcmEncoding = if (inputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                inputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                android.media.AudioFormat.ENCODING_PCM_16BIT
+            }
 
             codec = MediaCodec.createDecoderByType(mime).apply {
                 configure(inputFormat, null, null, 0)
@@ -54,7 +59,8 @@ object AudioImporter {
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            val maxRawBytes = srcRate * srcChannels * 2 * MAX_DURATION_SEC
+            val bytesPerSample = if (pcmEncoding == android.media.AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
+            val maxRawBytes = srcRate * srcChannels * bytesPerSample * MAX_DURATION_SEC
 
             while (!outputDone && rawPcm.size() < maxRawBytes) {
                 if (!inputDone) {
@@ -95,11 +101,14 @@ object AudioImporter {
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         }
+                        if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
                     }
                 }
             }
 
-            val mono = downmixToMono(rawPcm.toByteArray(), srcChannels)
+            val mono = downmixToMono(rawPcm.toByteArray(), srcChannels, pcmEncoding)
             if (mono.size < srcRate / 4) return@withContext false // < 0.25 s
             val resampled = resampleLinear(mono, srcRate, TARGET_SAMPLE_RATE)
             val pcmBytes = shortsToLittleEndianBytes(resampled)
@@ -124,18 +133,19 @@ object AudioImporter {
         }
     }
 
-    private fun downmixToMono(pcmBytes: ByteArray, channels: Int): ShortArray {
+    private fun downmixToMono(pcmBytes: ByteArray, channels: Int, pcmEncoding: Int): ShortArray {
         val ch = channels.coerceAtLeast(1)
-        val totalShorts = pcmBytes.size / 2
-        val frames = totalShorts / ch
+        val isFloat = pcmEncoding == android.media.AudioFormat.ENCODING_PCM_FLOAT
+        val sampleBytes = if (isFloat) 4 else 2
+        val frames = (pcmBytes.size / sampleBytes) / ch
         val mono = ShortArray(frames)
         val bb = java.nio.ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {
-            var sum = 0
+            var sum = 0.0
             for (c in 0 until ch) {
-                sum += bb.short.toInt()
+                sum += if (isFloat) bb.float.coerceIn(-1f, 1f) * 32767.0 else bb.short.toDouble()
             }
-            mono[i] = (sum / ch).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            mono[i] = (sum / ch).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         return mono
     }

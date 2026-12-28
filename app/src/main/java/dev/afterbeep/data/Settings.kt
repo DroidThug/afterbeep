@@ -23,12 +23,16 @@ data class AppSettings(
     val autoDeclineTrai140: Boolean = false,
     /** Opt-in: tag India TRAI 1600- transactional/bank calls during screening. */
     val tagTrai1600: Boolean = false,
+    /** Opt-in: show a Pixel-style "Screen call" button while ringing instead of auto-screening. */
+    val manualScreenOffer: Boolean = false,
     /** Opt-in: route unknown numbers through the Stage 1 duplex bridge for live screening. */
     val liveScreenUnknown: Boolean = false,
     /** Opt-in: also live-screen saved (non-starred) contacts. */
     val liveScreenKnown: Boolean = false,
     /** Screening sheet visual theme: "coloros" (pure neutral glass, default) or "afterbeep" (warm brand). */
     val screeningSheetStyle: String = "coloros",
+    /** Dedicated live-screening opening prompt (separate from voicemail greeting.wav). */
+    val screeningOpenerText: String = DEFAULT_SCREENING_OPENER,
     /** JSON array of specific saved-contact numbers to auto-screen even when liveScreenKnown is off. */
     val liveScreenContactsJson: String = "[]",
     /** JSON object mapping 10-digit number tail -> custom clip filename under clips/. */
@@ -38,6 +42,8 @@ data class AppSettings(
     companion object {
         const val DEFAULT_GREETING =
             "Hi, you've reached me. I can't take your call right now, but leave a message after the beep and I'll get back to you."
+        const val DEFAULT_SCREENING_OPENER =
+            "Hi, could you tell me your name and why you're calling?"
     }
 }
 
@@ -60,9 +66,12 @@ class SettingsStore(ctx: Context) {
         lockDebugging = prefs.getBoolean("lockDebugging", true),
         autoDeclineTrai140 = prefs.getBoolean("autoDeclineTrai140", false),
         tagTrai1600 = prefs.getBoolean("tagTrai1600", false),
+        manualScreenOffer = prefs.getBoolean("manualScreenOffer", false),
         liveScreenUnknown = prefs.getBoolean("liveScreenUnknown", false),
         liveScreenKnown = prefs.getBoolean("liveScreenKnown", false),
         screeningSheetStyle = prefs.getString("screeningSheetStyle", "coloros") ?: "coloros",
+        screeningOpenerText = prefs.getString("screeningOpenerText", AppSettings.DEFAULT_SCREENING_OPENER)
+            ?: AppSettings.DEFAULT_SCREENING_OPENER,
         liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
         contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
@@ -84,9 +93,11 @@ class SettingsStore(ctx: Context) {
             .putBoolean("lockDebugging", s.lockDebugging)
             .putBoolean("autoDeclineTrai140", s.autoDeclineTrai140)
             .putBoolean("tagTrai1600", s.tagTrai1600)
+            .putBoolean("manualScreenOffer", s.manualScreenOffer)
             .putBoolean("liveScreenUnknown", s.liveScreenUnknown)
             .putBoolean("liveScreenKnown", s.liveScreenKnown)
             .putString("screeningSheetStyle", s.screeningSheetStyle)
+            .putString("screeningOpenerText", s.screeningOpenerText)
             .putString("liveScreenContactsJson", s.liveScreenContactsJson)
             .putString("contactClipsJson", s.contactClipsJson)
             .putString("greetingText", s.greetingText)

@@ -36,11 +36,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -96,6 +96,9 @@ class ScreeningActivity : ComponentActivity() {
 
         val app = AfterbeepApp.instance
         val coord = app.screening
+        if (intent?.getBooleanExtra(EXTRA_START_MANUAL_SCREENING, false) == true) {
+            coord.acceptManualScreening()
+        }
         setContent {
             AfterbeepTheme {
                 val ui by coord.state.collectAsStateWithLifecycle()
@@ -116,6 +119,17 @@ class ScreeningActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_START_MANUAL_SCREENING, false)) {
+            AfterbeepApp.instance.screening.acceptManualScreening()
+        }
+    }
+
+    companion object {
+        const val EXTRA_START_MANUAL_SCREENING = "start_manual_screening"
     }
 }
 
@@ -433,7 +447,7 @@ private fun FullScreenScreeningUi(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        if (state.earPeekEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        if (state.earPeekEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                         contentDescription = "Listen In",
                         tint = if (state.earPeekEnabled) Color(0xFF141519) else Color.White,
                         modifier = Modifier.size(24.dp),

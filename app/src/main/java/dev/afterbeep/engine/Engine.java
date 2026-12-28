@@ -186,9 +186,20 @@ public final class Engine {
         state = "ringing";
         long waitMs = Math.max(1, cfg.optInt("ringSeconds", 15)) * 1000L;
         long until = System.currentTimeMillis() + waitMs;
-        while (System.currentTimeMillis() < until) {
-            if (!Boolean.TRUE.equals(call(telecom, "isRinging"))) { log("picked up / declined / caller hung up"); state = "idle"; return; }
-            Thread.sleep(200);
+        if (cfg.optBoolean("manualScreenOffer", false)
+                && bridgeServer != null && bridgeServer.isClientConnected()) {
+            try {
+                if (bridgeServer.offerManualScreening(number == null ? "" : number, until)) {
+                    return;
+                }
+            } finally {
+                if (!Boolean.TRUE.equals(call(telecom, "isRinging"))) state = "idle";
+            }
+        } else {
+            while (System.currentTimeMillis() < until) {
+                if (!Boolean.TRUE.equals(call(telecom, "isRinging"))) { log("picked up / declined / caller hung up"); state = "idle"; return; }
+                Thread.sleep(200);
+            }
         }
         takeMessage(cfg, number, route);
     }

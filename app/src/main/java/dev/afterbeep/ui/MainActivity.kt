@@ -69,6 +69,11 @@ class MainActivity : ComponentActivity() {
         setContent { AfterbeepTheme { Root(vm, openId.value) { openId.value = null } } }
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.engine.syncConfig()
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         openId.value = intent.getStringExtra(EXTRA_OPEN_ID)

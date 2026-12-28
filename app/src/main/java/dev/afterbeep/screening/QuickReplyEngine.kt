@@ -38,6 +38,7 @@ class QuickReplyEngine(
 
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = CompletableDeferred<Boolean>()
+    private val pendingSynth = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private var streamJob: Job? = null
 
     fun warmUpTts() {
@@ -48,7 +49,7 @@ class QuickReplyEngine(
             val ok = status == TextToSpeech.SUCCESS
             if (ok) {
                 tts?.let { engine ->
-                    val enIn = Locale("en", "IN")
+                    val enIn = Locale.forLanguageTag("en-IN")
                     engine.language = enIn
                     runCatching {
                         engine.voices
@@ -57,6 +58,20 @@ class QuickReplyEngine(
                             ?.let { engine.voice = it }
                     }
                     engine.setSpeechRate(0.96f)
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) {
+                            if (id != null) pendingSynth.remove(id)?.complete(true)
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            if (id != null) pendingSynth.remove(id)?.complete(false)
+                        }
+                        override fun onError(id: String?, errorCode: Int) {
+                            Log.w(TAG, "TTS synth error=$errorCode (id=$id)")
+                            if (id != null) pendingSynth.remove(id)?.complete(false)
+                        }
+                    })
                 }
             }
             deferred.complete(ok)
@@ -67,6 +82,8 @@ class QuickReplyEngine(
     fun cancelAndFlush(): Int {
         streamJob?.cancel()
         streamJob = null
+        pendingSynth.values.forEach { it.complete(false) }
+        pendingSynth.clear()
         runCatching { tts?.stop() }
         return bridge.flushUplinkBargeIn()
     }
@@ -107,26 +124,12 @@ class QuickReplyEngine(
         streamJob = scope.launch {
             val utteranceId = UUID.randomUUID().toString()
             val wavFile = File(ctx.cacheDir, "tts_$utteranceId.wav")
+            val synthDone = CompletableDeferred<Boolean>()
+            pendingSynth[utteranceId] = synthDone
             try {
                 val ok = withTimeoutOrNull(4_000) { ttsReady.await() } ?: false
                 val engine = tts
                 if (!ok || engine == null) return@launch
-
-                val synthDone = CompletableDeferred<Boolean>()
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) {
-                        if (id == utteranceId) synthDone.complete(true)
-                    }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) {
-                        if (id == utteranceId) synthDone.complete(false)
-                    }
-                    override fun onError(id: String?, errorCode: Int) {
-                        Log.w(TAG, "TTS synth error=$errorCode")
-                        if (id == utteranceId) synthDone.complete(false)
-                    }
-                })
 
                 val res = engine.synthesizeToFile(text, Bundle(), wavFile, utteranceId)
                 if (res != TextToSpeech.SUCCESS) {
@@ -146,6 +149,7 @@ class QuickReplyEngine(
             } catch (t: Throwable) {
                 Log.w(TAG, "speakText failed: ${t.message}")
             } finally {
+                pendingSynth.remove(utteranceId)
                 runCatching { wavFile.delete() }
                 onDone()
             }

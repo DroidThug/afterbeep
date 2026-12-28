@@ -142,6 +142,7 @@ class EngineController(private val app: AfterbeepApp) {
                 .put("lockDebugging", s.lockDebugging)
                 .put("autoDeclineTrai140", s.autoDeclineTrai140)
                 .put("tagTrai1600", s.tagTrai1600)
+                .put("manualScreenOffer", s.manualScreenOffer)
                 .put("liveScreenUnknown", s.liveScreenUnknown)
                 .put("liveScreenKnown", s.liveScreenKnown)
                 .put("liveScreenContacts", screenContacts)
