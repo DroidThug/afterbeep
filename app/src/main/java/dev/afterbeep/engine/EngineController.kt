@@ -134,7 +134,10 @@ class EngineController(private val app: AfterbeepApp) {
             val clips = runCatching { JSONObject(s.contactClipsJson) }.getOrDefault(JSONObject())
             val screenContacts = runCatching { JSONArray(s.liveScreenContactsJson) }.getOrDefault(JSONArray())
             val needsKnownList = s.liveScreenUnknown || s.liveScreenKnown
-            val o = JSONObject()
+            val f = File(repo.dataDir, "config.json")
+            val existing = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }
+                .getOrDefault(JSONObject())
+            val o = existing
                 .put("enabled", s.enabled)
                 .put("ringSeconds", s.ringSeconds)
                 .put("maxSeconds", s.maxSeconds)
@@ -149,7 +152,6 @@ class EngineController(private val app: AfterbeepApp) {
                 .put("knownNumbers", JSONArray(if (needsKnownList) repo.allContactNumberTails() else emptyList()))
                 .put("contactClips", clips)
                 .put("ringThrough", JSONArray(if (s.starredRingThrough) repo.starredNumbers() else emptyList()))
-            val f = File(repo.dataDir, "config.json")
             val tmp = File(repo.dataDir, "config.json.tmp")
             tmp.writeText(o.toString(2)); tmp.renameTo(f)
         }

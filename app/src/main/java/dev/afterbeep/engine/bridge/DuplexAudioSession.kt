@@ -31,8 +31,10 @@ class DuplexAudioSession(
     private val log: (String) -> Unit,
 ) {
     private val active = AtomicBoolean(false)
+    private val ended = AtomicBoolean(false)
     private val validEpoch = AtomicInteger(0)
     private val flushRequested = AtomicBoolean(false)
+    private val trackLock = Any()
 
     private data class UplinkChunk(val epoch: Int, val pcm: ByteArray)
     private val uplinkQueue = ArrayBlockingQueue<UplinkChunk>(256)
@@ -81,16 +83,20 @@ class DuplexAudioSession(
     }
 
     fun stopForTakeover() {
+        if (!ended.compareAndSet(false, true)) return
         stopStreams()
-        savedAudio?.let { router.takeoverToLiveCall(it) }
+        val saved = savedAudio
         savedAudio = null
+        saved?.let { router.takeoverToLiveCall(it) }
         onEnded("takeover")
     }
 
     fun stopAfterHangup(reason: String = "hangup_cmd") {
+        if (!ended.compareAndSet(false, true)) return
         stopStreams()
-        router.restoreAfterHangup(savedAudio)
+        val saved = savedAudio
         savedAudio = null
+        router.restoreAfterHangup(saved)
         onEnded(reason)
     }
 
@@ -103,46 +109,86 @@ class DuplexAudioSession(
         releaseTrack()
     }
 
-    private fun openUplinkTrack(): AudioTrack {
-        val fmt = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(BridgeProtocol.SAMPLE_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
-        val minBuf = AudioTrack.getMinBufferSize(
-            BridgeProtocol.SAMPLE_RATE,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        val bufSize = max(minBuf * 4, 48000)
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
+    private fun openUplinkTrack(): AudioTrack? {
+        synchronized(trackLock) {
+            audioTrack?.let { return it }
+            if (!active.get()) return null
+            // incall_music_uplink on OnePlus 11 (SM8550 kalama) requires CHANNEL_OUT_STEREO (0x0003)
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(BridgeProtocol.SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                .build()
+            val minBuf = AudioTrack.getMinBufferSize(
+                BridgeProtocol.SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT,
             )
-            .setAudioFormat(fmt)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(bufSize)
-            .build()
-        val tx = router.findTelephonyTxDevice()
-        val pref = tx != null && track.setPreferredDevice(tx)
-        track.play()
-        audioTrack = track
-        log("uplink track opened preferred=$pref routed=${track.routedDevice?.type}")
-        return track
+            if (minBuf <= 0) {
+                log("AudioTrack.getMinBufferSize invalid: $minBuf")
+                return null
+            }
+            val bufSize = max(minBuf * 4, 48000)
+            val track = try {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(fmt)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(bufSize)
+                    .build()
+            } catch (t: Throwable) {
+                log("openUplinkTrack build failed: $t")
+                return null
+            }
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                log("openUplinkTrack not initialized (state=${track.state})")
+                runCatching { track.release() }
+                return null
+            }
+            val tx = router.findTelephonyTxDevice()
+            val pref = tx != null && track.setPreferredDevice(tx)
+            track.play()
+            audioTrack = track
+            log("uplink track opened stereo preferred=$pref routed=${track.routedDevice?.type}")
+            return track
+        }
     }
 
     private fun releaseTrack() {
-        val t = audioTrack
-        audioTrack = null
+        val t = synchronized(trackLock) {
+            val prev = audioTrack
+            audioTrack = null
+            prev
+        }
         if (t != null) {
             runCatching {
                 if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()
                 t.release()
             }
         }
+    }
+
+    private fun monoToStereo(mono: ByteArray): ByteArray {
+        val samples = mono.size / 2
+        val stereo = ByteArray(samples * 4)
+        var si = 0
+        var di = 0
+        while (si + 1 < mono.size) {
+            val lo = mono[si]
+            val hi = mono[si + 1]
+            stereo[di] = lo
+            stereo[di + 1] = hi
+            stereo[di + 2] = lo
+            stereo[di + 3] = hi
+            si += 2
+            di += 4
+        }
+        return stereo
     }
 
     private fun captureLoop() {
@@ -168,6 +214,10 @@ class DuplexAudioSession(
         var lastCallCheck = 0L
         var callerHungUp = false
         try {
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                log("AudioRecord failed to initialize (state=${rec.state})")
+                return
+            }
             rec.startRecording()
             while (active.get()) {
                 val n = rec.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
@@ -207,6 +257,11 @@ class DuplexAudioSession(
                     consecutiveDeadErrors = 0
                     nextTrackRetryMs = 0L
                 }
+                val now = System.currentTimeMillis()
+                if (audioTrack == null && now < nextTrackRetryMs) {
+                    Thread.sleep(minOf(40L, nextTrackRetryMs - now))
+                    continue
+                }
                 val chunk = uplinkQueue.poll(60, TimeUnit.MILLISECONDS)
                 if (chunk == null) {
                     // Release idle in_call_music track after 700 ms so the HAL buffer finishes draining without clipping
@@ -217,14 +272,17 @@ class DuplexAudioSession(
                 }
                 if (chunk.epoch < validEpoch.get()) continue
 
-                val now = System.currentTimeMillis()
-                if (audioTrack == null && now < nextTrackRetryMs) {
+                val track = audioTrack ?: openUplinkTrack()
+                if (track == null) {
+                    consecutiveDeadErrors++
+                    val backoffMs = minOf(1000L, 150L shl (consecutiveDeadErrors - 1).coerceAtMost(3))
+                    nextTrackRetryMs = System.currentTimeMillis() + backoffMs
+                    log("openUplinkTrack failed x$consecutiveDeadErrors -> backoff ${backoffMs}ms")
                     continue
                 }
-
-                var track = audioTrack ?: openUplinkTrack()
+                val stereo = monoToStereo(chunk.pcm)
                 var offset = 0
-                while (offset < chunk.pcm.size && active.get() && chunk.epoch >= validEpoch.get()) {
+                while (offset < stereo.size && active.get() && chunk.epoch >= validEpoch.get()) {
                     if (flushRequested.getAndSet(false)) {
                         releaseTrack()
                         consecutiveDeadErrors = 0
@@ -232,9 +290,9 @@ class DuplexAudioSession(
                         break
                     }
                     val written = track.write(
-                        chunk.pcm,
+                        stereo,
                         offset,
-                        chunk.pcm.size - offset,
+                        stereo.size - offset,
                         AudioTrack.WRITE_BLOCKING,
                     )
                     if (written == AudioTrack.ERROR_DEAD_OBJECT) {

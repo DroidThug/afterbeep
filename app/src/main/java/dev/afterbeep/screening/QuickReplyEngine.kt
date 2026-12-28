@@ -25,6 +25,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 /**
@@ -39,6 +40,10 @@ class QuickReplyEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ttsLock = Any()
+    private val ttsGeneration = AtomicInteger(0)
+    private val activeOpId = AtomicInteger(0)
+    @Volatile private var initRunnable: Runnable? = null
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsInitializing = false
     @Volatile private var ttsReady = CompletableDeferred<Boolean>()
@@ -46,55 +51,89 @@ class QuickReplyEngine(
     private var streamJob: Job? = null
 
     fun warmUpTts() {
-        if (tts != null || ttsInitializing) return
-        val deferred = CompletableDeferred<Boolean>()
-        ttsReady = deferred
-        ttsInitializing = true
-        val createOnMain = Runnable {
-            if (tts != null) {
-                ttsInitializing = false
-                deferred.complete(true)
-                return@Runnable
-            }
-            Log.i(TAG, "warmUpTts: creating TextToSpeech on main thread")
-            tts = TextToSpeech(ctx) { status ->
-                ttsInitializing = false
-                val ok = status == TextToSpeech.SUCCESS
-                Log.i(TAG, "onInit: status=$status ok=$ok")
-                if (ok) {
-                    tts?.let { engine ->
-                        val enIn = Locale.forLanguageTag("en-IN")
-                        val langRes = engine.setLanguage(enIn)
-                        runCatching {
-                            engine.voices
-                                ?.filter { it.locale.language == "en" && it.locale.country.equals("IN", true) && !it.isNetworkConnectionRequired }
-                                ?.maxByOrNull { it.quality }
-                                ?.let { engine.voice = it }
-                        }
-                        engine.setSpeechRate(0.96f)
-                        Log.i(TAG, "onInit: langRes=$langRes voice=${engine.voice?.name}")
-                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(id: String?) {
-                                Log.i(TAG, "TTS onStart id=$id")
-                            }
-                            override fun onDone(id: String?) {
-                                Log.i(TAG, "TTS onDone id=$id")
-                                if (id != null) pendingSynth.remove(id)?.complete(true)
-                            }
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(id: String?) {
-                                Log.w(TAG, "TTS onError (legacy) id=$id")
-                                if (id != null) pendingSynth.remove(id)?.complete(false)
-                            }
-                            override fun onError(id: String?, errorCode: Int) {
-                                Log.w(TAG, "TTS synth error=$errorCode (id=$id)")
-                                if (id != null) pendingSynth.remove(id)?.complete(false)
-                            }
-                        })
+        val deferred: CompletableDeferred<Boolean>
+        val gen: Int
+        val createOnMain: Runnable
+        synchronized(ttsLock) {
+            if (tts != null || ttsInitializing) return
+            deferred = CompletableDeferred()
+            ttsReady = deferred
+            ttsInitializing = true
+            gen = ttsGeneration.incrementAndGet()
+            createOnMain = Runnable {
+                synchronized(ttsLock) {
+                    initRunnable = null
+                    if (gen != ttsGeneration.get()) {
+                        deferred.complete(false)
+                        return@Runnable
+                    }
+                    if (tts != null) {
+                        ttsInitializing = false
+                        return@Runnable
                     }
                 }
-                deferred.complete(ok)
+                Log.i(TAG, "warmUpTts: creating TextToSpeech on main thread (gen=$gen)")
+                var instance: TextToSpeech? = null
+                instance = TextToSpeech(ctx) { status ->
+                    val ok = status == TextToSpeech.SUCCESS
+                    val engine = instance
+                    Log.i(TAG, "onInit: status=$status ok=$ok gen=$gen")
+                    synchronized(ttsLock) {
+                        if (gen != ttsGeneration.get()) {
+                            runCatching { engine?.shutdown() }
+                            deferred.complete(false)
+                            return@TextToSpeech
+                        }
+                        ttsInitializing = false
+                        if (!ok || engine == null) {
+                            runCatching { engine?.shutdown() }
+                            tts = null
+                            deferred.complete(false)
+                            return@TextToSpeech
+                        }
+                    }
+                    val enIn = Locale.forLanguageTag("en-IN")
+                    val langRes = engine.setLanguage(enIn)
+                    if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        Log.w(TAG, "onInit: en-IN not ready (langRes=$langRes), keeping default language")
+                    }
+                    runCatching {
+                        engine.voices
+                            ?.filter { it.locale.language == "en" && it.locale.country.equals("IN", true) && !it.isNetworkConnectionRequired }
+                            ?.maxByOrNull { it.quality }
+                            ?.let { engine.voice = it }
+                    }
+                    engine.setSpeechRate(0.96f)
+                    Log.i(TAG, "onInit: langRes=$langRes voice=${engine.voice?.name}")
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {
+                            Log.i(TAG, "TTS onStart id=$id")
+                        }
+                        override fun onDone(id: String?) {
+                            Log.i(TAG, "TTS onDone id=$id")
+                            if (id != null) pendingSynth.remove(id)?.complete(true)
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            Log.w(TAG, "TTS onError (legacy) id=$id")
+                            if (id != null) pendingSynth.remove(id)?.complete(false)
+                        }
+                        override fun onError(id: String?, errorCode: Int) {
+                            Log.w(TAG, "TTS synth error=$errorCode (id=$id)")
+                            if (id != null) pendingSynth.remove(id)?.complete(false)
+                        }
+                    })
+                    deferred.complete(true)
+                }
+                synchronized(ttsLock) {
+                    if (gen != ttsGeneration.get()) {
+                        runCatching { instance.shutdown() }
+                    } else {
+                        tts = instance
+                    }
+                }
             }
+            initRunnable = createOnMain
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             createOnMain.run()
@@ -116,6 +155,7 @@ class QuickReplyEngine(
     /** Streams a WAV file (auto-resampling to 16 kHz mono PCM16 if needed) into the call uplink. */
     fun playWavFile(file: File, onDone: () -> Unit = {}) {
         val epoch = cancelAndFlush()
+        val opId = activeOpId.incrementAndGet()
         if (!file.exists()) {
             onDone()
             return
@@ -129,7 +169,7 @@ class QuickReplyEngine(
             } catch (t: Throwable) {
                 Log.w(TAG, "playWavFile failed: ${t.message}")
             } finally {
-                onDone()
+                if (opId == activeOpId.get()) onDone()
             }
         }
     }
@@ -141,6 +181,7 @@ class QuickReplyEngine(
      */
     fun speakText(text: String, onDone: () -> Unit = {}) {
         val epoch = cancelAndFlush()
+        val opId = activeOpId.incrementAndGet()
         if (text.isBlank()) {
             onDone()
             return
@@ -177,17 +218,32 @@ class QuickReplyEngine(
             } finally {
                 pendingSynth.remove(utteranceId)
                 runCatching { wavFile.delete() }
-                onDone()
+                if (opId == activeOpId.get()) onDone()
             }
         }
     }
 
     fun release() {
+        activeOpId.incrementAndGet()
         streamJob?.cancel()
         streamJob = null
-        ttsInitializing = false
-        runCatching { tts?.stop(); tts?.shutdown() }
-        tts = null
+        val oldTts: TextToSpeech?
+        val oldReady: CompletableDeferred<Boolean>
+        val queuedInit: Runnable?
+        synchronized(ttsLock) {
+            ttsGeneration.incrementAndGet()
+            queuedInit = initRunnable
+            initRunnable = null
+            ttsInitializing = false
+            oldTts = tts
+            tts = null
+            oldReady = ttsReady
+        }
+        queuedInit?.let { mainHandler.removeCallbacks(it) }
+        oldReady.complete(false)
+        pendingSynth.values.forEach { it.complete(false) }
+        pendingSynth.clear()
+        runCatching { oldTts?.stop(); oldTts?.shutdown() }
     }
 
     private suspend fun streamPcmPaced(pcm16k: ByteArray, epoch: Int) {

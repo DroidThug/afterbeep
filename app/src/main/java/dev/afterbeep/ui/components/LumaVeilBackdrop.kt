@@ -146,7 +146,8 @@ half4 main(float2 fragCoord) {
     float grain = (hash12(fragCoord + floor(uTime * 24.0) * 17.3) - 0.5) * 0.028;
 
     float3 col = clamp(veilCol + dotCol + grain, 0.0, 1.0);
-    return half4(half3(col), half(clamp(uIntensity, 0.0, 1.0)));
+    half a = half(clamp(uIntensity, 0.0, 1.0));
+    return half4(half3(col) * a, a);
 }
 """
 
