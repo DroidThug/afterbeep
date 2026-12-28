@@ -1,9 +1,12 @@
 package dev.afterbeep.ui
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,102 +31,57 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.screening.QuickReplyChip
 import dev.afterbeep.screening.ScreeningPhase
 import dev.afterbeep.screening.ScreeningUiState
+import dev.afterbeep.ui.components.LumaVeilBackdrop
 import dev.afterbeep.ui.theme.Ab
 import dev.afterbeep.ui.theme.AfterbeepTheme
-
-private data class SheetPalette(
-    val sheetBg: Color,
-    val sheetBorder: Color,
-    val transcriptBg: Color,
-    val callerBubbleBg: Color,
-    val meBubbleBg: Color,
-    val meBubbleText: Color,
-    val chipBg: Color,
-    val inputBg: Color,
-    val sendBg: Color,
-    val sendIcon: Color,
-    val peekActiveBg: Color,
-    val peekActiveFg: Color,
-    val answerBg: Color,
-    val answerFg: Color,
-    val hangupBg: Color,
-    val focusBorder: Color,
-)
-
-private fun paletteFor(style: String): SheetPalette =
-    if (style == "afterbeep") {
-        SheetPalette(
-            sheetBg = Color(0xF215171C),
-            sheetBorder = Color(0x38FF8A4C),
-            transcriptBg = Color(0xFF0D0F14),
-            callerBubbleBg = Color(0xFF222630),
-            meBubbleBg = Ab.Orange.copy(alpha = 0.22f),
-            meBubbleText = Ab.Amber,
-            chipBg = Color(0xFF232732),
-            inputBg = Color(0xFF1C2028),
-            sendBg = Ab.Orange,
-            sendIcon = Ab.Ink,
-            peekActiveBg = Ab.Amber.copy(alpha = 0.22f),
-            peekActiveFg = Ab.Amber,
-            answerBg = Ab.Mint,
-            answerFg = Ab.Ink,
-            hangupBg = Ab.Red,
-            focusBorder = Ab.Orange,
-        )
-    } else {
-        // Pure ColorOS 17 monochrome glass + standard OnePlus green/red call pills
-        SheetPalette(
-            sheetBg = Color(0xEB18181B),
-            sheetBorder = Color(0x1FFFFFFF),
-            transcriptBg = Color(0x12FFFFFF),
-            callerBubbleBg = Color(0x18FFFFFF),
-            meBubbleBg = Color(0x2EFFFFFF),
-            meBubbleText = Color.White,
-            chipBg = Color(0x16FFFFFF),
-            inputBg = Color(0x14FFFFFF),
-            sendBg = Color.White,
-            sendIcon = Color(0xFF111111),
-            peekActiveBg = Color.White,
-            peekActiveFg = Color(0xFF111111),
-            answerBg = Color(0xFF1FC774),
-            answerFg = Color(0xFF062113),
-            hangupBg = Color(0xFFF0444D),
-            focusBorder = Color(0x66FFFFFF),
-        )
-    }
+import kotlinx.coroutines.delay
 
 /**
- * Translucent floating bottom sheet shown over the lock screen or current app during
- * live call screening. Supports both Pure ColorOS 17 monochrome glass (default) and
- * Afterbeep warm theme.
+ * Full-screen ColorOS 17–style live call screening screen.
+ *
+ * Features:
+ * - Real live wallpaper blur (Android 12+ Window.setBackgroundBlurRadius) + warm ambient scrim
+ * - Native AGSL Luma Veil shimmer while waiting for the caller's first words, crossfading out on reveal
+ * - Borderless caller transcript text + frosted right-aligned reply bubbles
+ * - Embedded ↑ send button inside the Type-to-Speak pill
+ * - 3-button bottom bar: Listen In (Ear-Peek), Hang Up, and Answer Live
  */
 class ScreeningActivity : ComponentActivity() {
 
@@ -130,6 +89,9 @@ class ScreeningActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { window.setBackgroundBlurRadius(110) }
+        }
         enableEdgeToEdge()
 
         val app = AfterbeepApp.instance
@@ -141,15 +103,16 @@ class ScreeningActivity : ComponentActivity() {
                 LaunchedEffect(ui.active) {
                     if (!ui.active) finish()
                 }
-                ScreeningSheet(
+                FullScreenScreeningUi(
                     state = ui,
-                    palette = paletteFor(settings.screeningSheetStyle),
+                    warmTheme = settings.screeningSheetStyle == "afterbeep",
+                    onMinimize = { finish() },
                     onChip = { coord.sendQuickReply(it) },
                     onSpeak = { coord.speakCustomText(it) },
                     onTogglePeek = { coord.toggleEarPeek() },
                     onAnswerLive = { coord.answerLive() },
                     onHangup = { coord.hangup() },
-                    onDismissSilenceRing = { coord.stopSyntheticRing() },
+                    onTapCanvas = { coord.stopSyntheticRing() },
                 )
             }
         }
@@ -157,19 +120,38 @@ class ScreeningActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ScreeningSheet(
+private fun FullScreenScreeningUi(
     state: ScreeningUiState,
-    palette: SheetPalette,
+    warmTheme: Boolean,
+    onMinimize: () -> Unit,
     onChip: (QuickReplyChip) -> Unit,
     onSpeak: (String) -> Unit,
     onTogglePeek: () -> Unit,
     onAnswerLive: () -> Unit,
     onHangup: () -> Unit,
-    onDismissSilenceRing: () -> Unit,
+    onTapCanvas: () -> Unit,
 ) {
     val coord = AfterbeepApp.instance.screening
     var customText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    // Live call duration timer
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.active) {
+        elapsedSec = 0
+        while (state.active) {
+            delay(1000)
+            elapsedSec++
+        }
+    }
+
+    val hasCallerSpoken = state.transcript.any { it.fromCaller } || state.partialText.isNotBlank()
+    // Luma Veil plays smoothly before the first caller message reveals, then fades gently to subtle ambient
+    val veilAlpha by animateFloatAsState(
+        targetValue = if (!hasCallerSpoken) 0.72f else 0.0f,
+        animationSpec = tween(durationMillis = 650),
+        label = "lumaVeilAlpha",
+    )
 
     LaunchedEffect(state.transcript.size, state.partialText) {
         if (state.transcript.isNotEmpty()) {
@@ -177,163 +159,221 @@ private fun ScreeningSheet(
         }
     }
 
+    val answerGreen = if (warmTheme) Ab.Mint else Color(0xFF1FC774)
+    val hangupRed = if (warmTheme) Ab.Red else Color(0xFFE53935)
+    val glassFill = Color(0x1CFFFFFF)
+    val glassBorder = if (warmTheme) Color(0x38FF8A4C) else Color(0x28FFFFFF)
+
     Box(
         Modifier
             .fillMaxSize()
-            .background(Color(0x88000000))
-            .clickable(onClick = onDismissSilenceRing),
-        contentAlignment = Alignment.BottomCenter,
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        if (warmTheme) Color(0xCC3B2318) else Color(0xCC2C2320),
+                        Color(0xE8131419),
+                        Color(0xF50B0C10),
+                    ),
+                    center = Offset(780f, 520f),
+                    radius = 1200f,
+                )
+            )
+            .clickable(interactionSource = null, indication = null, onClick = onTapCanvas)
     ) {
+        // Native AGSL Luma Veil shimmer before first caller speech reveals
+        LumaVeilBackdrop(
+            intensity = veilAlpha,
+            warmTint = warmTheme,
+        )
+
         Column(
             Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
-                .clip(RoundedCornerShape(30.dp))
-                .background(palette.sheetBg)
-                .border(1.dp, palette.sheetBorder, RoundedCornerShape(30.dp))
-                .clickable(enabled = false) {}
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 20.dp),
         ) {
-            // Subtle eyebrow with signature Afterbeep dot
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Ab.Orange))
-                Text("Afterbeep · Live Screening", style = MaterialTheme.typography.labelSmall, color = Ab.Muted)
-            }
-
-            // Header: Caller + status badge
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(state.displayName, style = MaterialTheme.typography.titleLarge, color = Color.White)
-                    val sub = buildString {
-                        if (state.callerName != null && state.callerNumber.isNotBlank()) {
-                            append(state.callerNumber); append(" · ")
-                        }
-                        append(
-                            when (state.phase) {
-                                ScreeningPhase.ANSWERING -> "Answering silently…"
-                                ScreeningPhase.GREETING -> "Playing greeting…"
-                                ScreeningPhase.SPEAKING -> "Speaking reply…"
-                                else -> if (state.earPeekEnabled) "Listening in (mic muted)" else "Live screening"
-                            }
-                        )
-                    }
-                    Text(sub, style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
-                }
-                if (state.isTrai1600) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(Color(0x1FFFFFFF))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text("TRAI 1600", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                    }
-                }
-            }
-
-            // Live transcript box
+            // Top bar: ← minimize | centered caller number + timer
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(170.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(palette.transcriptBg)
-                    .padding(12.dp)
+                    .padding(top = 12.dp, bottom = 18.dp),
             ) {
-                if (state.transcript.isEmpty() && state.partialText.isBlank()) {
-                    Text(
-                        "Waiting for caller to speak…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Ab.Faint,
-                        modifier = Modifier.align(Alignment.Center),
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onMinimize)
+                        .align(Alignment.CenterStart),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Minimize",
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(24.dp),
                     )
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        items(state.transcript) { line ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = if (line.fromCaller) Arrangement.Start else Arrangement.End,
+                }
+
+                Column(
+                    Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        state.displayName,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        letterSpacing = (-0.3).sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val timer = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+                    val subtitle = buildString {
+                        append(if (state.isTrai1600) "TRAI 1600 · " else "Live Screening · ")
+                        append(timer)
+                    }
+                    Text(
+                        subtitle,
+                        fontSize = 14.sp,
+                        color = Color.White.copy(alpha = 0.62f),
+                    )
+                }
+            }
+
+            // Airy conversation canvas: frosted bubbles for our replies, borderless white text for caller
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                items(state.transcript) { line ->
+                    if (line.fromCaller) {
+                        Text(
+                            text = line.text,
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp,
+                            color = Color.White.copy(alpha = 0.95f),
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .padding(horizontal = 2.dp),
+                        )
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(0.78f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(glassFill)
+                                    .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
                             ) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(if (line.fromCaller) palette.callerBubbleBg else palette.meBubbleBg)
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        line.text,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (line.fromCaller) Color.White else palette.meBubbleText,
-                                    )
-                                }
-                            }
-                        }
-                        if (state.partialText.isNotBlank()) {
-                            item {
                                 Text(
-                                    state.partialText + " …",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontStyle = FontStyle.Italic,
-                                    color = Ab.Muted,
-                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                    text = line.text,
+                                    fontSize = 16.sp,
+                                    lineHeight = 23.sp,
+                                    color = if (warmTheme) Ab.Amber else Color.White.copy(alpha = 0.92f),
                                 )
                             }
                         }
                     }
                 }
+
+                // Live streaming partial text or Listening… indicator
+                item {
+                    val liveText = when {
+                        state.partialText.isNotBlank() -> state.partialText + "…"
+                        state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
+                        state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
+                        state.earPeekEnabled -> "Listening in (mic muted)…"
+                        else -> "Listening…"
+                    }
+                    Text(
+                        text = liveText,
+                        fontSize = if (state.partialText.isNotBlank()) 18.sp else 14.sp,
+                        lineHeight = 25.sp,
+                        color = Color.White.copy(alpha = if (state.partialText.isNotBlank()) 0.80f else 0.52f),
+                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                    )
+                }
             }
 
-            // One-tap quick-reply chips
+            Spacer(Modifier.height(14.dp))
+
+            // Quick-reply frosted pill chips
             Row(
                 Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 coord.defaultChips.forEach { chip ->
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(99.dp))
-                            .background(palette.chipBg)
+                            .background(Color(0x22FFFFFF))
+                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(99.dp))
                             .clickable { onChip(chip) }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
-                        Text(chip.label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                        Text(
+                            chip.label,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.94f),
+                        )
                     }
                 }
             }
 
-            // Type-to-Speak bar
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = customText,
-                    onValueChange = { customText = it },
-                    placeholder = { Text("Type to speak into call…", style = MaterialTheme.typography.bodySmall, color = Ab.Faint) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(99.dp),
-                    modifier = Modifier.weight(1f),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.focusBorder,
-                        unfocusedBorderColor = Color(0x1FFFFFFF),
-                        focusedContainerColor = palette.inputBg,
-                        unfocusedContainerColor = palette.inputBg,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = Color.White,
-                    ),
-                )
+            Spacer(Modifier.height(14.dp))
+
+            // Full-width frosted capsule with embedded circular ↑ button
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0x1EFFFFFF))
+                    .border(1.dp, Color(0x2BFFFFFF), RoundedCornerShape(99.dp))
+                    .padding(start = 20.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (customText.isEmpty()) {
+                        Text(
+                            "Type to speak...",
+                            fontSize = 16.sp,
+                            color = Color.White.copy(alpha = 0.48f),
+                        )
+                    }
+                    BasicTextField(
+                        value = customText,
+                        onValueChange = { customText = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
+                        cursorBrush = SolidColor(Color.White),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = {
+                            if (customText.isNotBlank()) {
+                                onSpeak(customText)
+                                customText = ""
+                            }
+                        }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 Box(
                     Modifier
-                        .size(44.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(if (customText.isNotBlank()) palette.sendBg else palette.chipBg)
+                        .background(if (customText.isNotBlank()) Color.White else Color.White.copy(alpha = 0.85f))
                         .clickable(enabled = customText.isNotBlank()) {
                             onSpeak(customText)
                             customText = ""
@@ -341,66 +381,76 @@ private fun ScreeningSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Speak",
-                        tint = if (customText.isNotBlank()) palette.sendIcon else Ab.Muted,
-                        modifier = Modifier.size(19.dp),
+                        Icons.Rounded.ArrowUpward,
+                        contentDescription = "Speak into call",
+                        tint = Color(0xFF141519),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
 
-            // Bottom Call Controls: Listen In (Ear-Peek), Hang Up, Answer Live
+            Spacer(Modifier.height(18.dp))
+
+            // Bottom 3-button call bar: Ear-Peek circle | Red Hang Up pill | Green Answer Live pill
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
+                // Circular Listen-In (Ear-Peek) toggle
+                Box(
                     Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(if (state.earPeekEnabled) palette.peekActiveBg else palette.chipBg)
-                        .clickable(onClick = onTogglePeek)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(if (state.earPeekEnabled) Color.White else Color(0x26FFFFFF))
+                        .border(1.dp, Color(0x24FFFFFF), CircleShape)
+                        .clickable(onClick = onTogglePeek),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        if (state.earPeekEnabled) Icons.Rounded.Hearing else Icons.Rounded.VolumeOff,
+                        if (state.earPeekEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
                         contentDescription = "Listen In",
-                        tint = if (state.earPeekEnabled) palette.peekActiveFg else Ab.Muted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (state.earPeekEnabled) "Listening" else "Listen In",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (state.earPeekEnabled) palette.peekActiveFg else Color.White,
+                        tint = if (state.earPeekEnabled) Color(0xFF141519) else Color.White,
+                        modifier = Modifier.size(24.dp),
                     )
                 }
 
+                // Wide Red Hang Up pill
                 Box(
                     Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(palette.hangupBg)
+                        .weight(1f)
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(hangupRed)
                         .clickable(onClick = onHangup),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.CallEnd, contentDescription = "Hang up", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(
+                        Icons.Rounded.CallEnd,
+                        contentDescription = "Hang up",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
                 }
 
-                Row(
+                // Wide Green Answer Live pill
+                Box(
                     Modifier
                         .weight(1f)
+                        .height(56.dp)
                         .clip(RoundedCornerShape(99.dp))
-                        .background(palette.answerBg)
-                        .clickable(onClick = onAnswerLive)
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(answerGreen)
+                        .clickable(onClick = onAnswerLive),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Call, contentDescription = "Answer Live", tint = palette.answerFg, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Answer", style = MaterialTheme.typography.labelLarge, color = palette.answerFg)
+                    Icon(
+                        Icons.Rounded.Call,
+                        contentDescription = "Answer Live",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
                 }
             }
         }
