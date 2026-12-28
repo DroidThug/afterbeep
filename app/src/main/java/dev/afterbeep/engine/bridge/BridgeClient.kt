@@ -1,7 +1,5 @@
 package dev.afterbeep.engine.bridge
 
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,10 +14,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface BridgeEvent {
@@ -30,11 +32,12 @@ sealed interface BridgeEvent {
 }
 
 /**
- * App-side client for the shell daemon's duplex PCM bridge.
- * Handles auto-reconnection, epoch-tagged uplink streaming, barge-in flushing,
- * Ear-Peek RX toggling, synthetic ring mode, and live call takeover.
+ * App-side client for the shell daemon's loopback TCP duplex PCM bridge.
+ * Reads port + auth token from bridge.json, authenticates with OP_AUTH, and handles
+ * auto-reconnection, epoch-tagged uplink streaming, barge-in flushing, Ear-Peek RX,
+ * synthetic ring mode, and live call takeover.
  */
-class BridgeClient {
+class BridgeClient(private val dataDir: File) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val playbackEpoch = AtomicInteger(1)
 
@@ -44,7 +47,7 @@ class BridgeClient {
     private val _events = MutableSharedFlow<BridgeEvent>(extraBufferCapacity = 128)
     val events: SharedFlow<BridgeEvent> = _events.asSharedFlow()
 
-    @Volatile private var socket: LocalSocket? = null
+    @Volatile private var socket: Socket? = null
     @Volatile private var out: DataOutputStream? = null
     private var loopJob: Job? = null
 
@@ -53,16 +56,41 @@ class BridgeClient {
     fun start() {
         if (loopJob?.isActive == true) return
         loopJob = scope.launch {
+            var lastErrLog = 0L
             while (isActive) {
                 try {
-                    val sock = LocalSocket()
-                    sock.connect(LocalSocketAddress(BridgeProtocol.SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
-                    socket = sock
-                    out = DataOutputStream(BufferedOutputStream(sock.outputStream, 8192))
-                    _connected.value = true
-                    Log.i(TAG, "Connected to @${BridgeProtocol.SOCKET_NAME}")
+                    val infoFile = File(dataDir, BridgeProtocol.BRIDGE_INFO_FILE)
+                    if (!infoFile.exists()) {
+                        delay(1500)
+                        continue
+                    }
+                    val info = JSONObject(infoFile.readText())
+                    val port = info.optInt("port", 0)
+                    val token = info.optString("token", "")
+                    if (port <= 0 || token.isEmpty()) {
+                        delay(1500)
+                        continue
+                    }
 
-                    val input = DataInputStream(BufferedInputStream(sock.inputStream, 8192))
+                    val sock = Socket()
+                    sock.tcpNoDelay = true
+                    sock.connect(InetSocketAddress("127.0.0.1", port), 3000)
+                    sock.soTimeout = 3000
+                    val output = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 8192))
+                    val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 8192))
+
+                    BridgeProtocol.writeFrame(output, BridgeProtocol.OP_AUTH, 0, token.toByteArray(Charsets.UTF_8))
+                    val ack = BridgeProtocol.readFrame(input)
+                    if (ack.op != BridgeProtocol.OP_PONG) {
+                        sock.close()
+                        throw IllegalStateException("Unexpected bridge auth ack: ${ack.op}")
+                    }
+                    sock.soTimeout = 0
+                    socket = sock
+                    out = output
+                    _connected.value = true
+                    Log.i(TAG, "Connected & authenticated to 127.0.0.1:$port")
+
                     while (isActive) {
                         val frame = BridgeProtocol.readFrame(input)
                         when (frame.op) {
@@ -77,7 +105,11 @@ class BridgeClient {
                         }
                     }
                 } catch (t: Throwable) {
-                    if (_connected.value) Log.i(TAG, "Bridge disconnected: ${t.message}")
+                    val now = System.currentTimeMillis()
+                    if (_connected.value || now - lastErrLog > 15_000L) {
+                        Log.w(TAG, "Bridge connect/read failed: ${t.javaClass.simpleName}: ${t.message}")
+                        lastErrLog = now
+                    }
                 } finally {
                     _connected.value = false
                     out = null

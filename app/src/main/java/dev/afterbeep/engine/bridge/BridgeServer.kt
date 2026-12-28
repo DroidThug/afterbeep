@@ -1,23 +1,31 @@
 package dev.afterbeep.engine.bridge
 
-import android.net.LocalServerSocket
-import android.net.LocalSocket
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Shell-side Unix domain socket server bridging the privileged uid 2000 engine
+ * Shell-side loopback TCP server bridging the privileged uid 2000 engine
  * with the main Android app process.
  *
- * Security: verifies peerCredentials.uid == expectedAppUid (when > 0) before accepting commands.
+ * Uses 127.0.0.1 on an ephemeral port (avoids Android 17 SELinux denial on untrusted_app -> shell
+ * Unix domain sockets) and authenticates every peer with a per-launch 256-bit random token written
+ * to the app's scoped external files directory (bridge.json).
  */
 class BridgeServer(
+    private val dataDir: File,
     private val expectedAppUid: Int,
     private val router: AudioRouter,
     private val acceptCall: () -> Unit,
@@ -28,12 +36,13 @@ class BridgeServer(
     private val log: (String) -> Unit,
 ) {
     private val running = AtomicBoolean(false)
-    private val clientSocket = AtomicReference<LocalSocket?>(null)
+    private val clientSocket = AtomicReference<Socket?>(null)
     private val clientOut = AtomicReference<DataOutputStream?>(null)
     private val activeSession = AtomicReference<DuplexAudioSession?>(null)
     private val callDoneLatch = AtomicReference<CountDownLatch?>(null)
+    private val authTokenBytes: ByteArray = generateToken().toByteArray(Charsets.UTF_8)
 
-    @Volatile private var serverSocket: LocalServerSocket? = null
+    @Volatile private var serverSocket: ServerSocket? = null
 
     val isClientConnected: Boolean get() = clientOut.get() != null
 
@@ -50,6 +59,7 @@ class BridgeServer(
         closeClient()
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { File(dataDir, BridgeProtocol.BRIDGE_INFO_FILE).delete() }
     }
 
     /**
@@ -63,10 +73,8 @@ class BridgeServer(
         callDoneLatch.set(latch)
         try {
             BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_RINGING, 0, number.toByteArray(Charsets.UTF_8))
-            // Wait up to 60 s for the app to answer, or for ringing to stop
             while (latch.count > 0) {
                 if (activeSession.get() == null && !isRinging() && !isInCall()) {
-                    // Caller hung up or user answered manually before screening started
                     runCatching {
                         BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ENDED, 0, "ring_ended".toByteArray())
                     }
@@ -86,31 +94,40 @@ class BridgeServer(
 
     private fun acceptLoop() {
         try {
-            val server = LocalServerSocket(BridgeProtocol.SOCKET_NAME)
+            val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
             serverSocket = server
-            log("bridge listening on @${BridgeProtocol.SOCKET_NAME} (expectedUid=$expectedAppUid)")
+            val port = server.localPort
+            writeBridgeInfo(port)
+            log("bridge listening on 127.0.0.1:$port (expectedUid=$expectedAppUid)")
             while (running.get()) {
                 val sock = server.accept()
-                val peerUid = runCatching { sock.peerCredentials.uid }.getOrDefault(-1)
-                if (expectedAppUid > 0 && peerUid != expectedAppUid) {
-                    log("bridge REJECTED unauthorized peer uid=$peerUid (expected $expectedAppUid)")
+                sock.tcpNoDelay = true
+                sock.soTimeout = 3000 // enforce auth handshake within 3 s
+                val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 8192))
+                val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 8192))
+                val authed = runCatching {
+                    val first = BridgeProtocol.readFrame(input)
+                    first.op == BridgeProtocol.OP_AUTH && MessageDigest.isEqual(first.payload, authTokenBytes)
+                }.getOrDefault(false)
+                if (!authed) {
+                    log("bridge REJECTED unauthorized peer ${sock.remoteSocketAddress}")
                     runCatching { sock.close() }
                     continue
                 }
-                log("bridge client connected uid=$peerUid")
+                sock.soTimeout = 0 // authenticated: block indefinitely waiting for frames
+                BridgeProtocol.writeFrame(out, BridgeProtocol.OP_PONG)
+                log("bridge client authenticated from ${sock.remoteSocketAddress}")
                 closeClient()
                 clientSocket.set(sock)
-                val out = DataOutputStream(BufferedOutputStream(sock.outputStream, 8192))
                 clientOut.set(out)
-                handleClient(sock, out)
+                handleClient(input, out)
             }
         } catch (t: Throwable) {
             if (running.get()) log("bridge acceptLoop error: $t")
         }
     }
 
-    private fun handleClient(sock: LocalSocket, out: DataOutputStream) {
-        val input = DataInputStream(BufferedInputStream(sock.inputStream, 8192))
+    private fun handleClient(input: DataInputStream, out: DataOutputStream) {
         try {
             while (running.get()) {
                 val frame = BridgeProtocol.readFrame(input)
@@ -152,7 +169,6 @@ class BridgeServer(
         } catch (t: Throwable) {
             log("bridge client disconnected: ${t.javaClass.simpleName}")
         } finally {
-            // If a call was actively screened when the app crashed/disconnected, restore audio cleanly
             activeSession.getAndSet(null)?.let { sess ->
                 if (isInCall()) endCall()
                 sess.stopAfterHangup("client_disconnect")
@@ -184,8 +200,31 @@ class BridgeServer(
         log("bridge: screening session active (silenceLocal=$silenceLocal)")
     }
 
+    private fun writeBridgeInfo(port: Int) {
+        val json = JSONObject()
+            .put("port", port)
+            .put("token", String(authTokenBytes, Charsets.UTF_8))
+            .put("pid", android.os.Process.myPid())
+            .toString()
+        val target = File(dataDir, BridgeProtocol.BRIDGE_INFO_FILE)
+        val tmp = File(dataDir, "${BridgeProtocol.BRIDGE_INFO_FILE}.tmp")
+        tmp.writeText(json)
+        if (!tmp.renameTo(target)) {
+            target.delete()
+            tmp.renameTo(target)
+        }
+    }
+
     private fun closeClient() {
         clientOut.set(null)
         clientSocket.getAndSet(null)?.let { runCatching { it.close() } }
+    }
+
+    private companion object {
+        fun generateToken(): String {
+            val bytes = ByteArray(32)
+            SecureRandom().nextBytes(bytes)
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
     }
 }

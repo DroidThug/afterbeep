@@ -62,7 +62,7 @@ class EngineController(private val app: AfterbeepApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val repo: VoicemailRepository get() = app.repository
     private val adbLock = Mutex()
-    val bridge = dev.afterbeep.engine.bridge.BridgeClient()
+    val bridge = dev.afterbeep.engine.bridge.BridgeClient(app.repository.dataDir)
 
     private val _status = MutableStateFlow(EngineStatus())
     val status: StateFlow<EngineStatus> = _status.asStateFlow()

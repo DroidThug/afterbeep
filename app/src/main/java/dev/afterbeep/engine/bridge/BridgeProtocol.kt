@@ -14,6 +14,7 @@ import java.io.DataOutputStream
  */
 object BridgeProtocol {
     const val SOCKET_NAME = "dev.afterbeep.bridge"
+    const val BRIDGE_INFO_FILE = "bridge.json"
     const val SAMPLE_RATE = 16_000
     const val FRAME_BYTES_20MS = 640 // 16000 * 2 bytes * 0.020 s
     const val MAX_FRAME_BYTES = 65_536
@@ -34,6 +35,7 @@ object BridgeProtocol {
     const val OP_CMD_TAKEOVER: Byte = 0x15      // restore live call audio (MODE_IN_CALL) without hanging up
     const val OP_CMD_HANGUP: Byte = 0x16        // end call immediately
     const val OP_PING: Byte = 0x17              // empty
+    const val OP_AUTH: Byte = 0x18              // UTF-8 hex token from bridge.json
 
     val EMPTY = ByteArray(0)
 

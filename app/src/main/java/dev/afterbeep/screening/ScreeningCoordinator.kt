@@ -130,6 +130,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         )
         transcriber = tr
         tr.start()
+        launchScreeningSheet()
 
         val greetingWav = repo.greetingFile
         if (greetingWav.exists()) {

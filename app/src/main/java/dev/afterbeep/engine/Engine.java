@@ -102,6 +102,7 @@ public final class Engine {
             return kotlin.Unit.INSTANCE;
         });
         bridgeServer = new dev.afterbeep.engine.bridge.BridgeServer(
+                dataDir,
                 appUid,
                 audioRouter,
                 () -> { call(telecom, "acceptRingingCall"); return kotlin.Unit.INSTANCE; },
@@ -167,15 +168,18 @@ public final class Engine {
         }
 
         // Stage 1: If CallRouter selected LIVE_SCREEN and the app bridge client is connected, hand off to it.
-        if (route.getAction() == dev.afterbeep.engine.routing.CallRouteAction.LIVE_SCREEN
-                && bridgeServer != null && bridgeServer.isClientConnected()) {
-            state = "screening";
-            try {
-                if (bridgeServer.handleIncomingCall(number == null ? "" : number)) {
-                    return;
+        if (route.getAction() == dev.afterbeep.engine.routing.CallRouteAction.LIVE_SCREEN) {
+            if (bridgeServer != null && bridgeServer.isClientConnected()) {
+                state = "screening";
+                try {
+                    if (bridgeServer.handleIncomingCall(number == null ? "" : number)) {
+                        return;
+                    }
+                } finally {
+                    state = "idle";
                 }
-            } finally {
-                state = "idle";
+            } else {
+                log("LIVE_SCREEN requested but bridge client not connected -> falling back to voicemail");
             }
         }
 
