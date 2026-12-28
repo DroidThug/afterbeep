@@ -76,21 +76,22 @@ class QuickReplyEngine(
                 var instance: TextToSpeech? = null
                 instance = TextToSpeech(ctx) { status ->
                     val ok = status == TextToSpeech.SUCCESS
-                    val engine = instance
+                    val rawEngine = instance
                     Log.i(TAG, "onInit: status=$status ok=$ok gen=$gen")
-                    synchronized(ttsLock) {
+                    val engine: TextToSpeech = synchronized(ttsLock) {
                         if (gen != ttsGeneration.get()) {
-                            runCatching { engine?.shutdown() }
+                            runCatching { rawEngine?.shutdown() }
                             deferred.complete(false)
                             return@TextToSpeech
                         }
                         ttsInitializing = false
-                        if (!ok || engine == null) {
-                            runCatching { engine?.shutdown() }
+                        if (!ok || rawEngine == null) {
+                            runCatching { rawEngine?.shutdown() }
                             tts = null
                             deferred.complete(false)
                             return@TextToSpeech
                         }
+                        rawEngine
                     }
                     val enIn = Locale.forLanguageTag("en-IN")
                     val langRes = engine.setLanguage(enIn)
