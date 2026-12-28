@@ -140,7 +140,7 @@ fun SettingsScreen(vm: MainViewModel) {
             }
         }
 
-        SectionLabel("Privacy")
+        SectionLabel("Privacy & Routing")
         Card(padding = 6.dp) {
             ToggleRow("Silent on this phone", "Caller is never played out of my earpiece or speaker", s.silenceLocal) { v ->
                 vm.updateSettings { it.copy(silenceLocal = v) }
@@ -150,6 +150,10 @@ fun SettingsScreen(vm: MainViewModel) {
                 if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     contactsPerm.launch(Manifest.permission.READ_CONTACTS)
                 } else vm.updateSettings { it.copy(starredRingThrough = v) }
+            }
+            Divider()
+            ToggleRow("Auto-decline TRAI 140- spam", "Instantly hang up on 140- telemarketing prefixes; 1600- bank/service calls still screen normally", s.autoDeclineTrai140) { v ->
+                vm.updateSettings { it.copy(autoDeclineTrai140 = v) }
             }
         }
 

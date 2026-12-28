@@ -19,6 +19,12 @@ data class AppSettings(
     val statusNotification: Boolean = true,
     /** Engine rejects every "Allow debugging?" prompt; new computers only via Wireless-debugging pairing code. */
     val lockDebugging: Boolean = true,
+    /** Auto-decline India TRAI 140- telemarketing prefixes immediately. */
+    val autoDeclineTrai140: Boolean = true,
+    /** Opt-in: route unknown calls through the Stage 1 duplex LocalServerSocket bridge. */
+    val liveScreeningEnabled: Boolean = false,
+    /** JSON object mapping 10-digit number tail -> custom clip filename under clips/. */
+    val contactClipsJson: String = "{}",
     val greetingText: String = DEFAULT_GREETING,
 ) {
     companion object {
@@ -44,6 +50,9 @@ class SettingsStore(ctx: Context) {
         engineWanted = prefs.getBoolean("engineWanted", false),
         statusNotification = prefs.getBoolean("statusNotification", true),
         lockDebugging = prefs.getBoolean("lockDebugging", true),
+        autoDeclineTrai140 = prefs.getBoolean("autoDeclineTrai140", true),
+        liveScreeningEnabled = prefs.getBoolean("liveScreeningEnabled", false),
+        contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
 
@@ -61,6 +70,9 @@ class SettingsStore(ctx: Context) {
             .putBoolean("engineWanted", s.engineWanted)
             .putBoolean("statusNotification", s.statusNotification)
             .putBoolean("lockDebugging", s.lockDebugging)
+            .putBoolean("autoDeclineTrai140", s.autoDeclineTrai140)
+            .putBoolean("liveScreeningEnabled", s.liveScreeningEnabled)
+            .putString("contactClipsJson", s.contactClipsJson)
             .putString("greetingText", s.greetingText)
             .apply()
         _state.value = s

@@ -55,19 +55,25 @@ public final class Engine {
     static final String[] RX_MUTE_OFF = {
             "OPLUS_VC_DOWNLINK_MUTE_MODE=disable", "device_mute=false;direction=rx", "voice_translation_rx_mute=false"};
 
-    static File dataDir, inboxDir, logFile;
+    static File dataDir, inboxDir, clipsDir, logFile;
     static Object telecom, audio;
     static volatile String state = "idle";
     /** Held (never read) so no other engine can start while this one lives. */
     static Object engineSlot;
     static int version;
+    static int appUid = -1;
+    static dev.afterbeep.engine.bridge.AudioRouter audioRouter;
+    static dev.afterbeep.engine.bridge.BridgeServer bridgeServer;
 
     public static void main(String[] args) throws Exception {
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
         dataDir = new File(args[0]);
         version = args.length > 1 ? Integer.parseInt(args[1]) : 0;
+        appUid = args.length > 2 ? Integer.parseInt(args[2]) : -1;
         inboxDir = new File(dataDir, "inbox");
         inboxDir.mkdirs();
+        clipsDir = new File(dataDir, "clips");
+        clipsDir.mkdirs();
         logFile = new File(dataDir, "engine.log");
         escapeAdbdCgroup();
 
@@ -91,8 +97,29 @@ public final class Engine {
 
         telecom = service("telecom", "com.android.internal.telecom.ITelecomService$Stub");
         audio = service("audio", "android.media.IAudioService$Stub");
-        log("engine start pid=" + android.os.Process.myPid() + " uid=" + android.os.Process.myUid() + " v" + version);
-        restoreAudio(null, -1); // in case a previous engine died mid-call
+        audioRouter = new dev.afterbeep.engine.bridge.OnePlusQualcommAudioRouter(audio, msg -> {
+            log(msg);
+            return kotlin.Unit.INSTANCE;
+        });
+        bridgeServer = new dev.afterbeep.engine.bridge.BridgeServer(
+                appUid,
+                audioRouter,
+                () -> { call(telecom, "acceptRingingCall"); return kotlin.Unit.INSTANCE; },
+                () -> { call(telecom, "endCall"); return kotlin.Unit.INSTANCE; },
+                () -> Boolean.TRUE.equals(call(telecom, "isInCall")),
+                () -> Boolean.TRUE.equals(call(telecom, "isRinging")),
+                () -> {
+                    for (int i = 0; i < 40 && !modeIs(2); i++) {
+                        try { Thread.sleep(100); } catch (InterruptedException ignored) { break; }
+                    }
+                    return kotlin.Unit.INSTANCE;
+                },
+                msg -> { log(msg); return kotlin.Unit.INSTANCE; }
+        );
+        bridgeServer.start();
+
+        log("engine start pid=" + android.os.Process.myPid() + " uid=" + android.os.Process.myUid() + " v" + version + " appUid=" + appUid);
+        audioRouter.restoreAfterHangup(null); // in case a previous engine died mid-call
 
         Thread hb = new Thread(Engine::heartbeatLoop, "heartbeat");
         hb.setDaemon(true);
@@ -109,9 +136,10 @@ public final class Engine {
                 try { onRing(); } catch (Throwable t) { log("onRing failed: " + stack(t)); state = "idle"; }
             }
             wasRinging = ringing;
-            Thread.sleep(250);
+            Thread.sleep(400);
         }
         log("engine stop requested");
+        bridgeServer.stop();
         writeStatus(false);
         System.exit(0);
     }
@@ -123,7 +151,32 @@ public final class Engine {
         String number = incomingNumber();
         log("ringing from " + mask(number));
         if (!cfg.optBoolean("enabled", true)) { log("disabled -> let it ring"); return; }
-        if (isSkipped(cfg, number)) { log("number on ring-through list -> let it ring"); return; }
+
+        dev.afterbeep.engine.routing.CallRouteDecision route =
+                dev.afterbeep.engine.routing.CallRouter.evaluate(cfg, number);
+        log("route decision: " + route.getAction() + " (" + route.getReason() + ")");
+
+        if (route.getAction() == dev.afterbeep.engine.routing.CallRouteAction.AUTO_DECLINE) {
+            call(telecom, "endCall");
+            log("auto-declined " + mask(number) + " (" + route.getReason() + ")");
+            return;
+        }
+        if (route.getAction() == dev.afterbeep.engine.routing.CallRouteAction.RING_THROUGH) {
+            log("number on ring-through list -> let it ring");
+            return;
+        }
+
+        // Stage 1: If live screening is enabled and the app bridge client is connected, hand off to it.
+        if (cfg.optBoolean("liveScreeningEnabled", false) && bridgeServer != null && bridgeServer.isClientConnected()) {
+            state = "screening";
+            try {
+                if (bridgeServer.handleIncomingCall(number == null ? "" : number)) {
+                    return;
+                }
+            } finally {
+                state = "idle";
+            }
+        }
 
         state = "ringing";
         long waitMs = Math.max(1, cfg.optInt("ringSeconds", 15)) * 1000L;
@@ -132,16 +185,16 @@ public final class Engine {
             if (!Boolean.TRUE.equals(call(telecom, "isRinging"))) { log("picked up / declined / caller hung up"); state = "idle"; return; }
             Thread.sleep(200);
         }
-        takeMessage(cfg, number);
+        takeMessage(cfg, number, route);
     }
 
-    static void takeMessage(JSONObject cfg, String number) throws Exception {
+    static void takeMessage(JSONObject cfg, String number, dev.afterbeep.engine.routing.CallRouteDecision route) throws Exception {
         String id = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
         File wav = new File(inboxDir, id + ".wav");
         File part = new File(inboxDir, id + ".part");
         int maxSecs = Math.max(10, cfg.optInt("maxSeconds", 120));
         boolean silence = cfg.optBoolean("silenceLocal", true);
-        Object origVol = null;
+        dev.afterbeep.engine.bridge.SavedAudioState savedAudio = null;
         long startedAt = System.currentTimeMillis();
         double[] result = {0, 0}; // seconds, peak dBFS
 
@@ -150,20 +203,17 @@ public final class Engine {
         for (int i = 0; i < 40 && !modeIs(2); i++) Thread.sleep(100);
         log("answered, mode=" + call(audio, "getMode"));
         try {
-            call(audio, "setMicrophoneMute", true);
-            call(audio, "setMode", 4 /* MODE_CALL_SCREENING */);
-            Thread.sleep(200);
-            if (silence) {
-                origVol = call(audio, "getStreamVolume", 0);
-                call(audio, "setStreamVolume", 0, 0, 0);
-                call(audio, "adjustStreamVolume", 0, -100 /* ADJUST_MUTE */, 0);
-                for (String kv : RX_MUTE_ON) setParam(kv);
-            }
+            savedAudio = audioRouter.enterScreeningMode(silence);
             log("private: micMuted=" + call(audio, "isMicrophoneMuted") + " mode=" + call(audio, "getMode")
                     + " voiceMuted=" + call(audio, "isStreamMute", 0));
 
             state = "greeting";
-            File greeting = new File(dataDir, "greeting.wav");
+            File greeting = null;
+            if (route.getCustomClipFile() != null) {
+                File custom = new File(clipsDir, route.getCustomClipFile());
+                if (custom.exists()) greeting = custom;
+            }
+            if (greeting == null) greeting = new File(dataDir, "greeting.wav");
             if (greeting.exists()) playGreeting(greeting);
             else log("no greeting.wav -> skipping greeting");
             beep();
@@ -172,7 +222,7 @@ public final class Engine {
             result = record(part, maxSecs);
         } finally {
             if (Boolean.TRUE.equals(call(telecom, "isInCall"))) { call(telecom, "endCall"); log("endCall"); }
-            restoreAudio(origVol, silence ? 1 : 0);
+            audioRouter.restoreAfterHangup(savedAudio);
             state = "idle";
         }
 

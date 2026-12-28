@@ -1,0 +1,158 @@
+package dev.afterbeep.engine.bridge
+
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Binder
+import android.os.IBinder
+
+/**
+ * Isolates OEM-specific Audio HAL routing and IAudioService reflection calls.
+ */
+interface AudioRouter {
+    fun findTelephonyTxDevice(): AudioDeviceInfo?
+    fun enterScreeningMode(silenceLocal: Boolean): SavedAudioState
+    fun setLocalRxMuted(muted: Boolean, saved: SavedAudioState)
+    /**
+     * Releases global RX device mute so the app can play a synthetic ringtone on the speaker,
+     * while keeping cellular voice-call downlink muted so the caller stays silent.
+     */
+    fun setSyntheticRingMode(enabled: Boolean, saved: SavedAudioState)
+    /** Restores normal earpiece/Bluetooth + mic routing while keeping the active call alive. */
+    fun takeoverToLiveCall(saved: SavedAudioState)
+    /** Full teardown after endCall() or caller hangup. */
+    fun restoreAfterHangup(saved: SavedAudioState?)
+}
+
+data class SavedAudioState(
+    val origVoiceVolume: Int?,
+    val silencedLocal: Boolean,
+)
+
+class OnePlusQualcommAudioRouter(
+    private val audioService: Any,
+    private val log: (String) -> Unit,
+) : AudioRouter {
+
+    private val modeToken = Binder()
+
+    companion object {
+        private const val PKG_SHELL = "com.android.shell"
+        private const val MODE_NORMAL = 0
+        private const val MODE_IN_CALL = 2
+        private const val MODE_CALL_SCREENING = 4
+        private const val STREAM_VOICE_CALL = 0
+        private const val ADJUST_MUTE = -100
+        private const val ADJUST_UNMUTE = 100
+
+        private val VC_DOWNLINK_MUTE_ON = arrayOf(
+            "OPLUS_VC_DOWNLINK_MUTE_MODE=enable",
+            "voice_translation_rx_mute=true",
+        )
+        private val VC_DOWNLINK_MUTE_OFF = arrayOf(
+            "OPLUS_VC_DOWNLINK_MUTE_MODE=disable",
+            "voice_translation_rx_mute=false",
+        )
+        private const val DEVICE_RX_MUTE_ON = "device_mute=true;direction=rx"
+        private const val DEVICE_RX_MUTE_OFF = "device_mute=false;direction=rx"
+    }
+
+    override fun findTelephonyTxDevice(): AudioDeviceInfo? = runCatching {
+        val m = AudioManager::class.java.getDeclaredMethod("getDevicesStatic", Int::class.javaPrimitiveType)
+        m.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        (m.invoke(null, AudioManager.GET_DEVICES_OUTPUTS) as Array<AudioDeviceInfo>)
+            .firstOrNull { it.type == AudioDeviceInfo.TYPE_TELEPHONY }
+    }.onFailure { log("getDevicesStatic failed: $it") }.getOrNull()
+
+    override fun enterScreeningMode(silenceLocal: Boolean): SavedAudioState {
+        callAudio("setMicrophoneMute", true)
+        callAudio("setMode", MODE_CALL_SCREENING)
+        Thread.sleep(180) // let HAL routing settle
+        var origVol: Int? = null
+        if (silenceLocal) {
+            origVol = callAudio("getStreamVolume", STREAM_VOICE_CALL) as? Int
+            callAudio("setStreamVolume", STREAM_VOICE_CALL, 0, 0)
+            callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_MUTE, 0)
+            VC_DOWNLINK_MUTE_ON.forEach(::setAudioParam)
+            setAudioParam(DEVICE_RX_MUTE_ON)
+        }
+        return SavedAudioState(origVol, silenceLocal)
+    }
+
+    override fun setLocalRxMuted(muted: Boolean, saved: SavedAudioState) {
+        if (muted) {
+            callAudio("setStreamVolume", STREAM_VOICE_CALL, 0, 0)
+            callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_MUTE, 0)
+            VC_DOWNLINK_MUTE_ON.forEach(::setAudioParam)
+            setAudioParam(DEVICE_RX_MUTE_ON)
+        } else {
+            setAudioParam(DEVICE_RX_MUTE_OFF)
+            VC_DOWNLINK_MUTE_OFF.forEach(::setAudioParam)
+            callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_UNMUTE, 0)
+            saved.origVoiceVolume?.let { callAudio("setStreamVolume", STREAM_VOICE_CALL, it, 0) }
+        }
+    }
+
+    override fun setSyntheticRingMode(enabled: Boolean, saved: SavedAudioState) {
+        if (enabled) {
+            // Drop global RX device mute so STREAM_RING plays on speaker,
+            // while keeping VC downlink + voice stream muted so the caller stays silent.
+            setAudioParam(DEVICE_RX_MUTE_OFF)
+            VC_DOWNLINK_MUTE_ON.forEach(::setAudioParam)
+        } else if (saved.silencedLocal) {
+            setAudioParam(DEVICE_RX_MUTE_ON)
+        }
+    }
+
+    override fun takeoverToLiveCall(saved: SavedAudioState) {
+        runCatching {
+            setLocalRxMuted(false, saved)
+            // Transition back to MODE_IN_CALL (not MODE_NORMAL) so active cellular audio stays routed
+            callAudio("setMode", MODE_IN_CALL)
+            callAudio("setMicrophoneMute", false)
+        }.onFailure { log("takeoverToLiveCall failed: $it") }
+    }
+
+    override fun restoreAfterHangup(saved: SavedAudioState?) {
+        runCatching {
+            setAudioParam(DEVICE_RX_MUTE_OFF)
+            VC_DOWNLINK_MUTE_OFF.forEach(::setAudioParam)
+            callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_UNMUTE, 0)
+            saved?.origVoiceVolume?.let { callAudio("setStreamVolume", STREAM_VOICE_CALL, it, 0) }
+            callAudio("setMode", MODE_NORMAL)
+            callAudio("setMicrophoneMute", false)
+        }.onFailure { log("restoreAfterHangup failed: $it") }
+    }
+
+    private fun setAudioParam(kv: String) {
+        runCatching {
+            Class.forName("android.media.AudioSystem")
+                .getMethod("setParameters", String::class.java)
+                .invoke(null, kv)
+        }
+    }
+
+    private fun callAudio(name: String, vararg vals: Any): Any? {
+        for (m in audioService.javaClass.methods) {
+            if (m.name != name) continue
+            val params = m.parameterTypes
+            val args = arrayOfNulls<Any>(params.size)
+            var vi = 0
+            var firstString = true
+            for (i in params.indices) {
+                args[i] = when {
+                    params[i] == Int::class.javaPrimitiveType ->
+                        if (vi < vals.size && vals[vi] is Int) vals[vi++] else 0
+                    params[i] == Boolean::class.javaPrimitiveType ->
+                        if (vi < vals.size && vals[vi] is Boolean) vals[vi++] else false
+                    params[i] == String::class.java ->
+                        if (firstString) { firstString = false; PKG_SHELL } else null
+                    IBinder::class.java.isAssignableFrom(params[i]) -> modeToken
+                    else -> null
+                }
+            }
+            return runCatching { m.invoke(audioService, *args) }.getOrNull()
+        }
+        return null
+    }
+}

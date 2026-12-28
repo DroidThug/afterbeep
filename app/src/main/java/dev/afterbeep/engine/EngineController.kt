@@ -62,6 +62,7 @@ class EngineController(private val app: AfterbeepApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val repo: VoicemailRepository get() = app.repository
     private val adbLock = Mutex()
+    val bridge = dev.afterbeep.engine.bridge.BridgeClient()
 
     private val _status = MutableStateFlow(EngineStatus())
     val status: StateFlow<EngineStatus> = _status.asStateFlow()
@@ -130,12 +131,16 @@ class EngineController(private val app: AfterbeepApp) {
     fun syncConfig() {
         scope.launch {
             val s = repo.settings.state.value
+            val clips = runCatching { JSONObject(s.contactClipsJson) }.getOrDefault(JSONObject())
             val o = JSONObject()
                 .put("enabled", s.enabled)
                 .put("ringSeconds", s.ringSeconds)
                 .put("maxSeconds", s.maxSeconds)
                 .put("silenceLocal", s.silenceLocal)
                 .put("lockDebugging", s.lockDebugging)
+                .put("autoDeclineTrai140", s.autoDeclineTrai140)
+                .put("liveScreeningEnabled", s.liveScreeningEnabled)
+                .put("contactClips", clips)
                 .put("ringThrough", JSONArray(if (s.starredRingThrough) repo.starredNumbers() else emptyList()))
             val f = File(repo.dataDir, "config.json")
             val tmp = File(repo.dataDir, "config.json.tmp")
@@ -295,13 +300,14 @@ class EngineController(private val app: AfterbeepApp) {
                 _busy.value = if (oldBusy) "Waiting for the current call to finish…" else "Starting engine…"
                 val apk = app.applicationInfo.sourceDir
                 val dir = repo.dataDir.absolutePath
+                val appUid = android.os.Process.myUid()
                 // Never kill the running engine: the new one asks it to hand over and it finishes any call first.
                 // adbd's legacy "shell:" runs under a pty and kills the group the moment the shell exits —
                 // linger so setsid has detached the engine before that happens.
                 shell(
                     adb,
                     "CLASSPATH=$apk setsid nohup app_process /system/bin --nice-name=afterbeep-engine " +
-                        "dev.afterbeep.engine.Engine $dir ${BuildConfig.VERSION_CODE} >/dev/null 2>&1 </dev/null & sleep 2; pidof afterbeep-engine"
+                        "dev.afterbeep.engine.Engine $dir ${BuildConfig.VERSION_CODE} $appUid >/dev/null 2>&1 </dev/null & sleep 2; pidof afterbeep-engine"
                 )
                 if (!hasSecureSettings) {
                     // One-time: lets us flip Wireless debugging on at boot to restart the engine automatically.

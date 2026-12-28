@@ -129,6 +129,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun importGreeting(uri: Uri) {
+        player.release()
+        viewModelScope.launch {
+            _greetingInfo.value = _greetingInfo.value.copy(generating = true)
+            val ok = dev.afterbeep.audio.AudioImporter.importToWav16k(app, uri, repo.greetingFile)
+            _toast.value = if (ok) "Audio clip imported (16 kHz PCM)" else "Could not decode audio file"
+            invalidateGreetingWave(); reloadGreeting()
+        }
+    }
+
     private fun invalidateGreetingWave() = repo.forgetWaveform(repo.greetingFile)
 
     fun playGreeting() = player.toggle("greeting", repo.greetingFile)
