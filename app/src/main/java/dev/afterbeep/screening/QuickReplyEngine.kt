@@ -22,6 +22,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 /**
@@ -113,20 +114,20 @@ class QuickReplyEngine(
 
             val utteranceId = UUID.randomUUID().toString()
             val finished = CompletableDeferred<Unit>()
-            @Volatile var ttsRate = 22_050
-            @Volatile var ttsCh = 1
+            val ttsRate = AtomicInteger(22_050)
+            val ttsCh = AtomicInteger(1)
 
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
                 override fun onBeginSynthesis(id: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) {
                     if (id == utteranceId) {
-                        ttsRate = sampleRateInHz.coerceAtLeast(8000)
-                        ttsCh = channelCount.coerceAtLeast(1)
+                        ttsRate.set(sampleRateInHz.coerceAtLeast(8000))
+                        ttsCh.set(channelCount.coerceAtLeast(1))
                     }
                 }
                 override fun onAudioAvailable(id: String?, audio: ByteArray?) {
                     if (id != utteranceId || audio == null || audio.isEmpty()) return
-                    val pcm16k = normalizeTo16kMono(audio, ttsRate, ttsCh)
+                    val pcm16k = normalizeTo16kMono(audio, ttsRate.get(), ttsCh.get())
                     var off = 0
                     while (off < pcm16k.size) {
                         val end = min(off + BridgeProtocol.FRAME_BYTES_20MS, pcm16k.size)
