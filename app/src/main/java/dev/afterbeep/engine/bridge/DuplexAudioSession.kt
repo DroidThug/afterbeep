@@ -251,30 +251,31 @@ class DuplexAudioSession(
     }
 
     private fun playbackLoop() {
-        var lastWriteMs = 0L
         var consecutiveDeadErrors = 0
         var nextTrackRetryMs = 0L
+        // 20 ms stereo silence frame (16 kHz * 0.02 s * 2 ch * 2 bytes = 1280 bytes)
+        // Keeps the single SM8550 incall_music_uplink AudioTrack continuously clocked with zero close/reopen churn.
+        val silenceStereo20ms = ByteArray(BridgeProtocol.FRAME_BYTES_20MS * 2)
         try {
             while (active.get()) {
                 if (flushRequested.getAndSet(false)) {
-                    releaseTrack()
-                    consecutiveDeadErrors = 0
-                    nextTrackRetryMs = 0L
+                    // Drain stale queued audio cleanly without tearing down the HAL track
+                    uplinkQueue.clear()
                 }
                 val now = System.currentTimeMillis()
                 if (audioTrack == null && now < nextTrackRetryMs) {
                     Thread.sleep(minOf(40L, nextTrackRetryMs - now))
                     continue
                 }
-                val chunk = uplinkQueue.poll(60, TimeUnit.MILLISECONDS)
-                if (chunk == null) {
-                    // Release idle in_call_music track after 700 ms so the HAL buffer finishes draining without clipping
-                    if (audioTrack != null && System.currentTimeMillis() - lastWriteMs > 700) {
-                        releaseTrack()
-                    }
-                    continue
+                val chunk = uplinkQueue.poll(20, TimeUnit.MILLISECONDS)
+                val stereo = if (chunk == null) {
+                    // Only write keepalive silence once the track is open (no premature open before first utterance)
+                    if (audioTrack == null) continue
+                    silenceStereo20ms
+                } else {
+                    if (chunk.epoch < validEpoch.get()) continue
+                    monoToStereo(chunk.pcm)
                 }
-                if (chunk.epoch < validEpoch.get()) continue
 
                 val track = audioTrack ?: openUplinkTrack()
                 if (track == null) {
@@ -284,13 +285,11 @@ class DuplexAudioSession(
                     log("openUplinkTrack failed x$consecutiveDeadErrors -> backoff ${backoffMs}ms")
                     continue
                 }
-                val stereo = monoToStereo(chunk.pcm)
                 var offset = 0
-                while (offset < stereo.size && active.get() && chunk.epoch >= validEpoch.get()) {
+                val chunkEpoch = chunk?.epoch
+                while (offset < stereo.size && active.get() && (chunkEpoch == null || chunkEpoch >= validEpoch.get())) {
                     if (flushRequested.getAndSet(false)) {
-                        releaseTrack()
-                        consecutiveDeadErrors = 0
-                        nextTrackRetryMs = 0L
+                        uplinkQueue.clear()
                         break
                     }
                     val written = track.write(
@@ -320,7 +319,6 @@ class DuplexAudioSession(
                         nextTrackRetryMs = 0L
                     }
                     offset += written
-                    lastWriteMs = System.currentTimeMillis()
                 }
             }
         } catch (_: InterruptedException) {

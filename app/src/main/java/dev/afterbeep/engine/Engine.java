@@ -232,9 +232,17 @@ public final class Engine {
             if (greeting == null) greeting = new File(dataDir, "greeting.wav");
             if (greeting.exists()) {
                 playGreeting(greeting);
+                if (!Boolean.TRUE.equals(call(telecom, "isInCall"))) {
+                    log("caller hung up during greeting -> skipping beep & recording");
+                    return;
+                }
                 Thread.sleep(250); // let maxOpenCount=1 incall_music_uplink finish tearing down
             } else log("no greeting.wav -> skipping greeting");
             beep();
+            if (!Boolean.TRUE.equals(call(telecom, "isInCall"))) {
+                log("caller hung up during beep -> skipping recording");
+                return;
+            }
 
             state = "recording";
             result = record(part, maxSecs);
@@ -316,12 +324,15 @@ public final class Engine {
         t.play();
         for (int w = 0; w < len; ) {
             if (!Boolean.TRUE.equals(call(telecom, "isInCall"))) break;
-            int n = t.write(pcm, outOff + w, Math.min(8192, len - w));
-            if (n <= 0) { log("greeting write err " + n); break; }
+            int n = t.write(pcm, outOff + w, Math.min(8192, len - w), AudioTrack.WRITE_NON_BLOCKING);
+            if (n < 0) { log("greeting write err " + n); break; }
+            if (n == 0) { Thread.sleep(15); continue; }
             w += n;
         }
         long frames = len / (2L * ch), until = System.currentTimeMillis() + 3000 + frames * 1000 / rate;
-        while (t.getPlaybackHeadPosition() < frames - 10 && t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
+        while (Boolean.TRUE.equals(call(telecom, "isInCall"))
+                && t.getPlaybackHeadPosition() < frames - 10
+                && t.getPlayState() == AudioTrack.PLAYSTATE_PLAYING
                 && System.currentTimeMillis() < until) Thread.sleep(40);
         AudioDeviceInfo r = t.getRoutedDevice();
         log("greeting done stereo preferred=" + pref + " routed=" + (r == null ? "null" : r.getType()));
