@@ -2,6 +2,8 @@ package dev.afterbeep.screening
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
@@ -36,45 +38,68 @@ class QuickReplyEngine(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var tts: TextToSpeech? = null
+    @Volatile private var ttsInitializing = false
     @Volatile private var ttsReady = CompletableDeferred<Boolean>()
     private val pendingSynth = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private var streamJob: Job? = null
 
     fun warmUpTts() {
-        if (tts != null) return
+        if (tts != null || ttsInitializing) return
         val deferred = CompletableDeferred<Boolean>()
         ttsReady = deferred
-        tts = TextToSpeech(ctx) { status ->
-            val ok = status == TextToSpeech.SUCCESS
-            if (ok) {
-                tts?.let { engine ->
-                    val enIn = Locale.forLanguageTag("en-IN")
-                    engine.language = enIn
-                    runCatching {
-                        engine.voices
-                            ?.filter { it.locale.language == "en" && it.locale.country.equals("IN", true) && !it.isNetworkConnectionRequired }
-                            ?.maxByOrNull { it.quality }
-                            ?.let { engine.voice = it }
-                    }
-                    engine.setSpeechRate(0.96f)
-                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(id: String?) {}
-                        override fun onDone(id: String?) {
-                            if (id != null) pendingSynth.remove(id)?.complete(true)
-                        }
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(id: String?) {
-                            if (id != null) pendingSynth.remove(id)?.complete(false)
-                        }
-                        override fun onError(id: String?, errorCode: Int) {
-                            Log.w(TAG, "TTS synth error=$errorCode (id=$id)")
-                            if (id != null) pendingSynth.remove(id)?.complete(false)
-                        }
-                    })
-                }
+        ttsInitializing = true
+        val createOnMain = Runnable {
+            if (tts != null) {
+                ttsInitializing = false
+                deferred.complete(true)
+                return@Runnable
             }
-            deferred.complete(ok)
+            Log.i(TAG, "warmUpTts: creating TextToSpeech on main thread")
+            tts = TextToSpeech(ctx) { status ->
+                ttsInitializing = false
+                val ok = status == TextToSpeech.SUCCESS
+                Log.i(TAG, "onInit: status=$status ok=$ok")
+                if (ok) {
+                    tts?.let { engine ->
+                        val enIn = Locale.forLanguageTag("en-IN")
+                        val langRes = engine.setLanguage(enIn)
+                        runCatching {
+                            engine.voices
+                                ?.filter { it.locale.language == "en" && it.locale.country.equals("IN", true) && !it.isNetworkConnectionRequired }
+                                ?.maxByOrNull { it.quality }
+                                ?.let { engine.voice = it }
+                        }
+                        engine.setSpeechRate(0.96f)
+                        Log.i(TAG, "onInit: langRes=$langRes voice=${engine.voice?.name}")
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(id: String?) {
+                                Log.i(TAG, "TTS onStart id=$id")
+                            }
+                            override fun onDone(id: String?) {
+                                Log.i(TAG, "TTS onDone id=$id")
+                                if (id != null) pendingSynth.remove(id)?.complete(true)
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(id: String?) {
+                                Log.w(TAG, "TTS onError (legacy) id=$id")
+                                if (id != null) pendingSynth.remove(id)?.complete(false)
+                            }
+                            override fun onError(id: String?, errorCode: Int) {
+                                Log.w(TAG, "TTS synth error=$errorCode (id=$id)")
+                                if (id != null) pendingSynth.remove(id)?.complete(false)
+                            }
+                        })
+                    }
+                }
+                deferred.complete(ok)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            createOnMain.run()
+        } else {
+            mainHandler.post(createOnMain)
         }
     }
 
@@ -132,6 +157,7 @@ class QuickReplyEngine(
                 if (!ok || engine == null) return@launch
 
                 val res = engine.synthesizeToFile(text, Bundle(), wavFile, utteranceId)
+                Log.i(TAG, "synthesizeToFile res=$res id=$utteranceId chars=${text.length}")
                 if (res != TextToSpeech.SUCCESS) {
                     Log.w(TAG, "synthesizeToFile returned $res")
                     return@launch
@@ -159,6 +185,7 @@ class QuickReplyEngine(
     fun release() {
         streamJob?.cancel()
         streamJob = null
+        ttsInitializing = false
         runCatching { tts?.stop(); tts?.shutdown() }
         tts = null
     }
@@ -169,6 +196,7 @@ class QuickReplyEngine(
         var off = 0
         val startNs = System.nanoTime()
         var frameIdx = 0L
+        Log.i(TAG, "streamPcmPaced start bytes=${pcm16k.size} epoch=$epoch")
         while (off < pcm16k.size && ctx.isActive) {
             val end = min(off + frame, pcm16k.size)
             bridge.sendUplinkPcm(pcm16k.copyOfRange(off, end), epoch)
@@ -179,6 +207,7 @@ class QuickReplyEngine(
             val sleepMs = (targetNs - System.nanoTime()) / 1_000_000L
             if (sleepMs > 0) delay(sleepMs)
         }
+        Log.i(TAG, "streamPcmPaced done sent=$off/${pcm16k.size} frames=$frameIdx epoch=$epoch")
     }
 
     private fun decodeWavTo16kMono(file: File): ByteArray {

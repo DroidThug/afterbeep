@@ -114,7 +114,7 @@ class DuplexAudioSession(
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        val bufSize = max(minBuf * 4, BridgeProtocol.FRAME_BYTES_20MS * 8)
+        val bufSize = max(minBuf * 4, 48000)
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -198,10 +198,14 @@ class DuplexAudioSession(
 
     private fun playbackLoop() {
         var lastWriteMs = 0L
+        var consecutiveDeadErrors = 0
+        var nextTrackRetryMs = 0L
         try {
             while (active.get()) {
                 if (flushRequested.getAndSet(false)) {
                     releaseTrack()
+                    consecutiveDeadErrors = 0
+                    nextTrackRetryMs = 0L
                 }
                 val chunk = uplinkQueue.poll(60, TimeUnit.MILLISECONDS)
                 if (chunk == null) {
@@ -213,12 +217,18 @@ class DuplexAudioSession(
                 }
                 if (chunk.epoch < validEpoch.get()) continue
 
+                val now = System.currentTimeMillis()
+                if (audioTrack == null && now < nextTrackRetryMs) {
+                    continue
+                }
+
                 var track = audioTrack ?: openUplinkTrack()
                 var offset = 0
-                var retriedDead = false
                 while (offset < chunk.pcm.size && active.get() && chunk.epoch >= validEpoch.get()) {
                     if (flushRequested.getAndSet(false)) {
                         releaseTrack()
+                        consecutiveDeadErrors = 0
+                        nextTrackRetryMs = 0L
                         break
                     }
                     val written = track.write(
@@ -227,17 +237,25 @@ class DuplexAudioSession(
                         chunk.pcm.size - offset,
                         AudioTrack.WRITE_BLOCKING,
                     )
-                    if (written == AudioTrack.ERROR_DEAD_OBJECT && !retriedDead) {
-                        log("AudioTrack DEAD_OBJECT (-6) -> recreating uplink track")
-                        retriedDead = true
-                        releaseTrack()
-                        track = openUplinkTrack()
-                        continue
-                    }
-                    if (written < 0) {
-                        log("AudioTrack write error: $written")
+                    if (written == AudioTrack.ERROR_DEAD_OBJECT) {
+                        consecutiveDeadErrors++
+                        val backoffMs = minOf(1000L, 150L shl (consecutiveDeadErrors - 1).coerceAtMost(3))
+                        nextTrackRetryMs = System.currentTimeMillis() + backoffMs
+                        log("AudioTrack DEAD_OBJECT (-6) x$consecutiveDeadErrors -> backoff ${backoffMs}ms before reopen")
                         releaseTrack()
                         break
+                    }
+                    if (written < 0) {
+                        consecutiveDeadErrors++
+                        val backoffMs = minOf(1000L, 150L shl (consecutiveDeadErrors - 1).coerceAtMost(3))
+                        nextTrackRetryMs = System.currentTimeMillis() + backoffMs
+                        log("AudioTrack write error: $written x$consecutiveDeadErrors -> backoff ${backoffMs}ms")
+                        releaseTrack()
+                        break
+                    }
+                    if (written > 0) {
+                        consecutiveDeadErrors = 0
+                        nextTrackRetryMs = 0L
                     }
                     offset += written
                     lastWriteMs = System.currentTimeMillis()

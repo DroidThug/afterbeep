@@ -4,6 +4,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Binder
 import android.os.IBinder
+import org.json.JSONObject
+import java.io.File
 
 /**
  * Isolates OEM-specific Audio HAL routing and IAudioService reflection calls.
@@ -31,6 +33,7 @@ data class SavedAudioState(
 class OnePlusQualcommAudioRouter(
     private val audioService: Any,
     private val log: (String) -> Unit,
+    private val configFile: File? = null,
 ) : AudioRouter {
 
     private val modeToken = Binder()
@@ -65,8 +68,13 @@ class OnePlusQualcommAudioRouter(
     }.onFailure { log("getDevicesStatic failed: $it") }.getOrNull()
 
     override fun enterScreeningMode(silenceLocal: Boolean): SavedAudioState {
-        callAudio("setMicrophoneMute", true)
-        callAudio("setMode", MODE_CALL_SCREENING)
+        val cfg = readConfig()
+        val muteMic = cfg?.optBoolean("muteMicInScreening", true) ?: true
+        val useCallScreeningMode = cfg?.optBoolean("useCallScreeningMode", true) ?: true
+        val targetMode = if (useCallScreeningMode) MODE_CALL_SCREENING else MODE_IN_CALL
+        callAudio("setMicrophoneMute", muteMic)
+        callAudio("setMode", targetMode)
+        log("enterScreeningMode: silenceLocal=$silenceLocal muteMic=$muteMic targetMode=$targetMode")
         Thread.sleep(180) // let HAL routing settle
         var origVol: Int? = null
         if (silenceLocal) {
@@ -78,6 +86,12 @@ class OnePlusQualcommAudioRouter(
         }
         return SavedAudioState(origVol, silenceLocal)
     }
+
+    private fun readConfig(): JSONObject? = runCatching {
+        val f = configFile ?: return null
+        if (!f.exists()) return null
+        JSONObject(f.readText(Charsets.UTF_8))
+    }.getOrNull()
 
     override fun setLocalRxMuted(muted: Boolean, saved: SavedAudioState) {
         if (muted) {

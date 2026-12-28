@@ -100,7 +100,7 @@ public final class Engine {
         audioRouter = new dev.afterbeep.engine.bridge.OnePlusQualcommAudioRouter(audio, msg -> {
             log(msg);
             return kotlin.Unit.INSTANCE;
-        });
+        }, new File(dataDir, "config.json"));
         bridgeServer = new dev.afterbeep.engine.bridge.BridgeServer(
                 dataDir,
                 appUid,

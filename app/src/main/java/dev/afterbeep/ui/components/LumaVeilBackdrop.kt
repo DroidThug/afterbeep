@@ -12,6 +12,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 
 /**
  * Native Android 13+ AGSL RuntimeShader inspired by the Luma Veil shader:
@@ -157,13 +160,17 @@ fun LumaVeilBackdrop(
 
     val shader = remember { RuntimeShader(LUMA_VEIL_AGSL) }
     val brush = remember(shader) { ShaderBrush(shader) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var elapsedSec by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(Unit) {
-        val startNanos = withInfiniteAnimationFrameNanos { it }
-        while (true) {
-            withInfiniteAnimationFrameNanos { now ->
-                elapsedSec = (now - startNanos) / 1_000_000_000f
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val baseElapsedNs = (elapsedSec * 1_000_000_000f).toLong()
+            val startNanos = withInfiniteAnimationFrameNanos { it }
+            while (true) {
+                withInfiniteAnimationFrameNanos { now ->
+                    elapsedSec = (baseElapsedNs + (now - startNanos)) / 1_000_000_000f
+                }
             }
         }
     }
