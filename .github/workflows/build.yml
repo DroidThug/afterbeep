@@ -17,13 +17,16 @@ jobs:
           yes | $SDKM --licenses > /dev/null || true
           $SDKM "platforms;android-37.2" "build-tools;36.0.0"
       - name: Configure release signing (when repo secrets are set)
-        if: ${{ secrets.KEYSTORE_B64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "No keystore secret set, skipping release signing."
+            exit 0
+          fi
           mkdir -p keystore
           echo "$KEYSTORE_B64" | base64 --decode > keystore/release.jks
           cat <<EOF > keystore.properties
