@@ -25,6 +25,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
@@ -43,6 +44,9 @@ class QuickReplyEngine(
     private val ttsLock = Any()
     private val ttsGeneration = AtomicInteger(0)
     private val activeOpId = AtomicInteger(0)
+    private val streaming = AtomicBoolean(false)
+    val isStreaming: Boolean get() = streaming.get()
+    private val ttsCacheDir: File get() = File(ctx.cacheDir, "tts_cache").also { it.mkdirs() }
     @Volatile private var initRunnable: Runnable? = null
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsInitializing = false
@@ -187,6 +191,24 @@ class QuickReplyEngine(
             onDone()
             return
         }
+        val cacheKey = text.trim().hashCode().toUInt().toString(16)
+        val cachedWav = File(ttsCacheDir, "tts_$cacheKey.wav")
+        if (cachedWav.exists() && cachedWav.length() > 44) {
+            Log.i(TAG, "speakText cache hit key=$cacheKey len=${cachedWav.length()}")
+            streamJob = scope.launch {
+                try {
+                    val pcm16k = decodeWavTo16kMono(cachedWav)
+                    if (pcm16k.isNotEmpty()) {
+                        streamPcmPaced(pcm16k, epoch)
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "speakText cached playback failed: ${t.message}")
+                } finally {
+                    if (opId == activeOpId.get()) onDone()
+                }
+            }
+            return
+        }
         warmUpTts()
         streamJob = scope.launch {
             val utteranceId = UUID.randomUUID().toString()
@@ -209,6 +231,7 @@ class QuickReplyEngine(
                     Log.w(TAG, "TTS wav missing/empty (ok=$synthOk, len=${wavFile.length()})")
                     return@launch
                 }
+                runCatching { wavFile.copyTo(cachedWav, overwrite = true) }
 
                 val pcm16k = decodeWavTo16kMono(wavFile)
                 if (pcm16k.isNotEmpty()) {
@@ -253,31 +276,39 @@ class QuickReplyEngine(
         var off = 0
         val startNs = System.nanoTime()
         var frameIdx = 0L
+        streaming.set(true)
         Log.i(TAG, "streamPcmPaced start bytes=${pcm16k.size} epoch=$epoch")
-        while (off < pcm16k.size && ctx.isActive) {
-            val end = min(off + frame, pcm16k.size)
-            bridge.sendUplinkPcm(pcm16k.copyOfRange(off, end), epoch)
-            off = end
-            frameIdx++
-            // Pace strictly to wall clock (20 ms per frame, 40 ms initial prefill)
-            val targetNs = startNs + (frameIdx - 2).coerceAtLeast(0) * 20_000_000L
-            val sleepMs = (targetNs - System.nanoTime()) / 1_000_000L
-            if (sleepMs > 0) delay(sleepMs)
+        try {
+            while (off < pcm16k.size && ctx.isActive) {
+                val end = min(off + frame, pcm16k.size)
+                bridge.sendUplinkPcm(pcm16k.copyOfRange(off, end), epoch)
+                off = end
+                frameIdx++
+                // Pace strictly to wall clock (20 ms per frame, 40 ms initial prefill)
+                val targetNs = startNs + (frameIdx - 2).coerceAtLeast(0) * 20_000_000L
+                val sleepMs = (targetNs - System.nanoTime()) / 1_000_000L
+                if (sleepMs > 0) delay(sleepMs)
+            }
+        } finally {
+            streaming.set(false)
+            Log.i(TAG, "streamPcmPaced done sent=$off/${pcm16k.size} frames=$frameIdx epoch=$epoch")
         }
-        Log.i(TAG, "streamPcmPaced done sent=$off/${pcm16k.size} frames=$frameIdx epoch=$epoch")
     }
 
     private fun decodeWavTo16kMono(file: File): ByteArray {
         val wav = FileInputStream(file).use { it.readBytes() }
         if (wav.size <= 44) return ByteArray(0)
-        val audioFormat = le16(wav, 20) // 1 = PCM int, 3 = IEEE float
-        val srcCh = le16(wav, 22).coerceAtLeast(1)
-        val srcRate = le32(wav, 24).coerceAtLeast(8000)
-        val bitsPerSample = le16(wav, 34).coerceAtLeast(16)
-        val (dataOff, dataLen) = findDataChunk(wav)
-        val safeEnd = min(dataOff + dataLen, wav.size)
-        if (safeEnd <= dataOff) return ByteArray(0)
-        val raw = wav.copyOfRange(dataOff, safeEnd)
+        val (fmtOff, fmtLen) = findChunk(wav, "fmt ")
+        val base = if (fmtOff >= 0 && fmtLen >= 16) fmtOff else 20
+        val audioFormat = le16(wav, base) // 1 = PCM int, 3 = IEEE float
+        val srcCh = le16(wav, base + 2).coerceAtLeast(1)
+        val srcRate = le32(wav, base + 4).coerceAtLeast(8000)
+        val bitsPerSample = le16(wav, base + 14).coerceAtLeast(8)
+        val (dataOff, dataLen) = findChunk(wav, "data")
+        val safeOff = if (dataOff >= 0) dataOff else 44
+        val safeEnd = if (dataOff >= 0) min(safeOff + dataLen, wav.size) else wav.size
+        if (safeEnd <= safeOff) return ByteArray(0)
+        val raw = wav.copyOfRange(safeOff, safeEnd)
         return normalizeTo16kMono(raw, srcRate, srcCh, audioFormat, bitsPerSample)
     }
 
@@ -291,7 +322,7 @@ class QuickReplyEngine(
         if (srcRate == BridgeProtocol.SAMPLE_RATE && srcCh == 1 && audioFormat == 1 && bitsPerSample == 16) {
             return pcmBytes
         }
-        val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(2)
+        val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
         val frames = (pcmBytes.size / bytesPerSample) / srcCh
         if (frames <= 0) return ByteArray(0)
 
@@ -303,6 +334,8 @@ class QuickReplyEngine(
                 val sample = when {
                     audioFormat == 3 && bitsPerSample == 32 ->
                         (bb.float.coerceIn(-1f, 1f) * 32767.0)
+                    bitsPerSample == 8 ->
+                        (((bb.get().toInt() and 0xff) - 128) * 256).toDouble()
                     bitsPerSample == 16 ->
                         bb.short.toDouble()
                     bitsPerSample == 32 ->
@@ -344,16 +377,20 @@ class QuickReplyEngine(
     private fun le16(b: ByteArray, o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)
     private fun le32(b: ByteArray, o: Int) = le16(b, o) or (le16(b, o + 2) shl 16)
 
-    private fun findDataChunk(w: ByteArray): Pair<Int, Int> {
+    private fun findChunk(w: ByteArray, id: String): Pair<Int, Int> {
         var i = 12
+        val b0 = id[0].code.toByte()
+        val b1 = id[1].code.toByte()
+        val b2 = id[2].code.toByte()
+        val b3 = id[3].code.toByte()
         while (i < w.size - 8) {
             val sz = le32(w, i + 4)
-            if (w[i] == 'd'.code.toByte() && w[i + 1] == 'a'.code.toByte() &&
-                w[i + 2] == 't'.code.toByte() && w[i + 3] == 'a'.code.toByte()
-            ) return (i + 8) to sz.coerceAtLeast(0)
+            if (w[i] == b0 && w[i + 1] == b1 && w[i + 2] == b2 && w[i + 3] == b3) {
+                return (i + 8) to sz.coerceAtLeast(0)
+            }
             i += 8 + sz.coerceAtLeast(0) + (sz and 1)
         }
-        return 44 to (w.size - 44).coerceAtLeast(0)
+        return -1 to 0
     }
 
     companion object {

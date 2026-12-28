@@ -83,7 +83,15 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             }
         }
         scope.launch {
-            bridge.events.collect { ev -> handleEvent(ev) }
+            bridge.controlEvents.collect { ev -> handleEvent(ev) }
+        }
+        scope.launch {
+            bridge.downlinkPcm.collect { pcm ->
+                // Gate echo/sidetone only while PCM is actively streaming out to the caller
+                if (!replies.isStreaming) {
+                    transcriber?.feedPcm(pcm)
+                }
+            }
         }
     }
 
@@ -92,10 +100,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             is BridgeEvent.CallRinging -> onCallRinging(ev.number, ev.manualOffer)
             is BridgeEvent.CallAnswered -> onCallAnswered()
             is BridgeEvent.DownlinkPcm -> {
-                // Avoid feeding greeting sidetone/echo into SpeechRecognizer while opening greeting plays
-                if (_state.value.phase != ScreeningPhase.GREETING) {
-                    transcriber?.feedPcm(ev.pcm)
-                }
+                if (!replies.isStreaming) transcriber?.feedPcm(ev.pcm)
             }
             is BridgeEvent.CallEnded -> onCallEnded()
         }

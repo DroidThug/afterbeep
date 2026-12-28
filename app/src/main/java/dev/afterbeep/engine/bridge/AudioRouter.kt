@@ -69,22 +69,24 @@ class OnePlusQualcommAudioRouter(
 
     override fun enterScreeningMode(silenceLocal: Boolean): SavedAudioState {
         val cfg = readConfig()
+        val effectiveSilence = cfg?.takeIf { it.has("silenceLocal") }
+            ?.optBoolean("silenceLocal", silenceLocal) ?: silenceLocal
         val muteMic = cfg?.optBoolean("muteMicInScreening", true) ?: true
         val useCallScreeningMode = cfg?.optBoolean("useCallScreeningMode", true) ?: true
         val targetMode = if (useCallScreeningMode) MODE_CALL_SCREENING else MODE_IN_CALL
         callAudio("setMicrophoneMute", muteMic)
         callAudio("setMode", targetMode)
-        log("enterScreeningMode: silenceLocal=$silenceLocal muteMic=$muteMic targetMode=$targetMode")
+        log("enterScreeningMode: silenceLocal=$effectiveSilence (arg=$silenceLocal) muteMic=$muteMic targetMode=$targetMode")
         Thread.sleep(180) // let HAL routing settle
         var origVol: Int? = null
-        if (silenceLocal) {
+        if (effectiveSilence) {
             origVol = callAudio("getStreamVolume", STREAM_VOICE_CALL) as? Int
             callAudio("setStreamVolume", STREAM_VOICE_CALL, 0, 0)
             callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_MUTE, 0)
             VC_DOWNLINK_MUTE_ON.forEach(::setAudioParam)
             setAudioParam(DEVICE_RX_MUTE_ON)
         }
-        return SavedAudioState(origVol, silenceLocal)
+        return SavedAudioState(origVol, effectiveSilence)
     }
 
     private fun readConfig(): JSONObject? = runCatching {

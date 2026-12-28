@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,8 +46,14 @@ class BridgeClient(private val dataDir: File) {
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
-    private val _events = MutableSharedFlow<BridgeEvent>(extraBufferCapacity = 256)
-    val events: SharedFlow<BridgeEvent> = _events.asSharedFlow()
+    private val _controlEvents = MutableSharedFlow<BridgeEvent>(extraBufferCapacity = 32)
+    val controlEvents: SharedFlow<BridgeEvent> = _controlEvents.asSharedFlow()
+
+    private val _downlinkPcm = MutableSharedFlow<ByteArray>(
+        extraBufferCapacity = 128,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val downlinkPcm: SharedFlow<ByteArray> = _downlinkPcm.asSharedFlow()
 
     @Volatile private var socket: Socket? = null
     @Volatile private var out: DataOutputStream? = null
@@ -101,18 +108,18 @@ class BridgeClient(private val dataDir: File) {
                         val frame = BridgeProtocol.readFrame(input)
                         when (frame.op) {
                             BridgeProtocol.OP_CALL_RINGING ->
-                                _events.tryEmit(
+                                _controlEvents.tryEmit(
                                     BridgeEvent.CallRinging(
                                         number = String(frame.payload, Charsets.UTF_8),
                                         manualOffer = frame.epoch == BridgeProtocol.RING_MODE_MANUAL_OFFER,
                                     )
                                 )
                             BridgeProtocol.OP_CALL_ANSWERED ->
-                                _events.tryEmit(BridgeEvent.CallAnswered)
+                                _controlEvents.tryEmit(BridgeEvent.CallAnswered)
                             BridgeProtocol.OP_DOWNLINK_PCM ->
-                                _events.tryEmit(BridgeEvent.DownlinkPcm(frame.payload))
+                                _downlinkPcm.tryEmit(frame.payload)
                             BridgeProtocol.OP_CALL_ENDED ->
-                                _events.tryEmit(BridgeEvent.CallEnded(String(frame.payload, Charsets.UTF_8)))
+                                _controlEvents.tryEmit(BridgeEvent.CallEnded(String(frame.payload, Charsets.UTF_8)))
                         }
                     }
                 } catch (t: Throwable) {
