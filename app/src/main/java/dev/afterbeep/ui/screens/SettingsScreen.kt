@@ -59,13 +59,15 @@ fun SettingsScreen(vm: MainViewModel) {
         pendingContactsToggle = null
         val contactsOk = results[Manifest.permission.READ_CONTACTS] == true ||
             ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val micOk = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (which == "manualScreenOffer") {
-            vm.updateSettings { it.copy(manualScreenOffer = true) }
+            if (micOk) vm.updateSettings { it.copy(manualScreenOffer = true) }
         } else if (contactsOk) {
             vm.updateSettings {
                 when (which) {
-                    "liveScreenUnknown" -> it.copy(liveScreenUnknown = true)
-                    "liveScreenKnown" -> it.copy(liveScreenKnown = true)
+                    "liveScreenUnknown" -> if (micOk) it.copy(liveScreenUnknown = true) else it
+                    "liveScreenKnown" -> if (micOk) it.copy(liveScreenKnown = true) else it
                     else -> it.copy(starredRingThrough = true)
                 }
             }

@@ -168,6 +168,7 @@ class BridgeServer(
                 closeClient()
                 clientSocket.set(sock)
                 clientOut.set(out)
+                activeSession.get()?.updateSocketOut(out)
                 Thread({ handleClient(sock, input, out) }, "bridge-client").apply {
                     isDaemon = true
                     start()
@@ -188,7 +189,10 @@ class BridgeServer(
                     }
                     BridgeProtocol.OP_CMD_ANSWER -> {
                         val silenceLocal = frame.payload.isEmpty() || frame.payload[0] != 0.toByte()
-                        startScreeningSession(out, silenceLocal)
+                        Thread({ startScreeningSession(out, silenceLocal) }, "bridge-answer").apply {
+                            isDaemon = true
+                            start()
+                        }
                     }
                     BridgeProtocol.OP_UPLINK_PCM -> {
                         activeSession.get()?.enqueueUplink(frame.epoch, frame.payload)
@@ -243,17 +247,22 @@ class BridgeServer(
                 socketOut = out,
                 isInCall = isInCall,
                 onEnded = { reason ->
+                    val targetOut = clientOut.get() ?: out
                     runCatching {
-                        BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ENDED, 0, reason.toByteArray(Charsets.UTF_8))
+                        BridgeProtocol.writeFrame(targetOut, BridgeProtocol.OP_CALL_ENDED, 0, reason.toByteArray(Charsets.UTF_8))
                     }
                     callDoneLatch.get()?.countDown()
                 },
                 log = log,
             )
-            activeSession.set(session)
             session.start(silenceLocal)
-            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_ANSWERED)
+            activeSession.set(session)
+            val targetOut = clientOut.get() ?: out
+            BridgeProtocol.writeFrame(targetOut, BridgeProtocol.OP_CALL_ANSWERED)
             log("bridge: screening session active (silenceLocal=$silenceLocal)")
+        } catch (t: Throwable) {
+            log("bridge: startScreeningSession failed: $t")
+            activeSession.getAndSet(null)?.stopAfterHangup("start_failed")
         } finally {
             answeringInProgress.set(false)
         }

@@ -40,11 +40,12 @@ sealed interface BridgeEvent {
 class BridgeClient(private val dataDir: File) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val playbackEpoch = AtomicInteger(1)
+    private val connectionGen = AtomicInteger(0)
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
-    private val _events = MutableSharedFlow<BridgeEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<BridgeEvent>(extraBufferCapacity = 256)
     val events: SharedFlow<BridgeEvent> = _events.asSharedFlow()
 
     @Volatile private var socket: Socket? = null
@@ -86,6 +87,11 @@ class BridgeClient(private val dataDir: File) {
                         throw IllegalStateException("Unexpected bridge auth ack: ${ack.op}")
                     }
                     sock.soTimeout = 0
+                    if (!isActive) {
+                        sock.close()
+                        break
+                    }
+                    connectionGen.incrementAndGet()
                     socket = sock
                     out = output
                     _connected.value = true
@@ -173,7 +179,10 @@ class BridgeClient(private val dataDir: File) {
     }
 
     private fun send(op: Byte, epoch: Int = 0, payload: ByteArray = BridgeProtocol.EMPTY) {
+        val gen = connectionGen.get()
         sendExecutor.execute {
+            if (gen != connectionGen.get()) return@execute
+            if (op == BridgeProtocol.OP_UPLINK_PCM && epoch < playbackEpoch.get()) return@execute
             val o = out ?: return@execute
             runCatching { BridgeProtocol.writeFrame(o, op, epoch, payload) }
                 .onFailure { Log.w(TAG, "Bridge send failed (op=$op): ${it.message}") }

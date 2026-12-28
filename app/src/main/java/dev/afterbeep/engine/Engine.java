@@ -230,8 +230,10 @@ public final class Engine {
                 if (custom.exists()) greeting = custom;
             }
             if (greeting == null) greeting = new File(dataDir, "greeting.wav");
-            if (greeting.exists()) playGreeting(greeting);
-            else log("no greeting.wav -> skipping greeting");
+            if (greeting.exists()) {
+                playGreeting(greeting);
+                Thread.sleep(250); // let maxOpenCount=1 incall_music_uplink finish tearing down
+            } else log("no greeting.wav -> skipping greeting");
             beep();
 
             state = "recording";
@@ -277,7 +279,9 @@ public final class Engine {
     /** VOICE_COMMUNICATION + preferred TYPE_TELEPHONY output -> HAL in_call_music -> caller hears it. */
     static void playGreeting(File f) throws Exception {
         byte[] wav = readAll(f);
-        int rate = le32(wav, 24), ch = le16(wav, 22), off = findData(wav), len = wav.length - off;
+        int rate = le32(wav, 24), ch = le16(wav, 22), off = findData(wav);
+        int dataSize = off >= 8 ? le32(wav, off - 4) : (wav.length - off);
+        int len = Math.max(0, Math.min(dataSize, wav.length - off));
         AudioFormat fmt = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
                 .setChannelMask(ch == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO).build();
         AudioTrack t = new AudioTrack.Builder()
@@ -292,7 +296,7 @@ public final class Engine {
         for (int w = 0; w < len; ) {
             if (!Boolean.TRUE.equals(call(telecom, "isInCall"))) break;
             int n = t.write(wav, off + w, Math.min(8192, len - w));
-            if (n < 0) { log("greeting write err " + n); break; }
+            if (n <= 0) { log("greeting write err " + n); break; }
             w += n;
         }
         long frames = len / (2L * ch), until = System.currentTimeMillis() + 3000 + frames * 1000 / rate;

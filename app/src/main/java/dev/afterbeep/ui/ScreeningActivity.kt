@@ -258,7 +258,10 @@ private fun FullScreenScreeningUi(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                items(state.transcript) { line ->
+                items(
+                    items = state.transcript,
+                    key = { "${it.timestampMs}-${it.fromCaller}-${it.text.hashCode()}" },
+                ) { line ->
                     if (line.fromCaller) {
                         Text(
                             text = line.text,

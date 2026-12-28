@@ -63,6 +63,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
 
+    private val ringLock = Any()
     @Volatile private var transcriber: LiveTranscriber? = null
     @Volatile private var syntheticRingtone: Ringtone? = null
 
@@ -130,6 +131,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     private fun onCallAnswered() {
         _state.update { it.copy(phase = ScreeningPhase.GREETING) }
+        transcriber?.stop()
         val tr = LiveTranscriber(
             ctx = app,
             onPartial = { partial -> _state.update { it.copy(partialText = partial) } },
@@ -143,9 +145,8 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 ScreeningService.updateNotification(app)
             },
             onFirstSpeech = {
-                // Apple-style flow: once the caller starts answering, pop the sheet & ring locally
+                // Once the caller starts answering, ring locally
                 startSyntheticRing()
-                launchScreeningSheet()
             },
         )
         transcriber = tr
@@ -242,28 +243,35 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     }
 
     private fun startSyntheticRing() {
-        if (_state.value.syntheticRinging || !_state.value.active) return
-        bridge.setSyntheticRingMode(true)
-        runCatching {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val rt = RingtoneManager.getRingtone(app, uri)
-            rt.audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            rt.isLooping = true
-            rt.play()
-            syntheticRingtone = rt
-            _state.update { it.copy(syntheticRinging = true) }
+        synchronized(ringLock) {
+            if (_state.value.syntheticRinging || !_state.value.active) return
+            bridge.setSyntheticRingMode(true)
+            val started = runCatching {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                val rt = RingtoneManager.getRingtone(app, uri)
+                rt.audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                rt.isLooping = true
+                rt.play()
+                syntheticRingtone = rt
+                _state.update { it.copy(syntheticRinging = true) }
+            }.isSuccess
+            if (!started) {
+                bridge.setSyntheticRingMode(false)
+            }
         }
     }
 
     fun stopSyntheticRing() {
-        if (!_state.value.syntheticRinging) return
-        runCatching { syntheticRingtone?.stop() }
-        syntheticRingtone = null
-        bridge.setSyntheticRingMode(false)
-        _state.update { it.copy(syntheticRinging = false) }
+        synchronized(ringLock) {
+            if (!_state.value.syntheticRinging && syntheticRingtone == null) return
+            runCatching { syntheticRingtone?.stop() }
+            syntheticRingtone = null
+            bridge.setSyntheticRingMode(false)
+            _state.update { it.copy(syntheticRinging = false) }
+        }
     }
 
     private fun launchScreeningSheet() {

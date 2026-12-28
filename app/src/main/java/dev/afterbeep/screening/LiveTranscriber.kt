@@ -34,6 +34,7 @@ class LiveTranscriber(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
     private val speechSeen = AtomicBoolean(false)
+    private val sessionGen = java.util.concurrent.atomic.AtomicInteger(0)
     private val pcmQueue = ArrayBlockingQueue<ByteArray>(64)
 
     @Volatile private var recognizer: SpeechRecognizer? = null
@@ -45,10 +46,11 @@ class LiveTranscriber(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
+        val myGen = sessionGen.incrementAndGet()
         speechSeen.set(false)
         consecutiveErrors = 0
         pcmQueue.clear()
-        writerThread = Thread(::pipeWriterLoop, "transcriber-pipe").apply {
+        writerThread = Thread({ pipeWriterLoop(myGen) }, "transcriber-pipe").apply {
             isDaemon = true
             start()
         }
@@ -65,6 +67,7 @@ class LiveTranscriber(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        sessionGen.incrementAndGet()
         pcmQueue.clear()
         writerThread?.interrupt()
         writerThread = null
@@ -72,10 +75,11 @@ class LiveTranscriber(
         mainHandler.post { teardownSessionLocked() }
     }
 
-    private fun pipeWriterLoop() {
-        while (running.get()) {
+    private fun pipeWriterLoop(myGen: Int) {
+        while (running.get() && myGen == sessionGen.get()) {
             try {
                 val frame = pcmQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                if (myGen != sessionGen.get()) break
                 val out = pipeOut ?: continue
                 runCatching { out.write(frame) }
             } catch (_: InterruptedException) {
@@ -147,6 +151,7 @@ class LiveTranscriber(
                         error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
                     if (fatal) {
                         Log.w(TAG, "SpeechRecognizer fatal error=$error (check RECORD_AUDIO permission / en-IN pack)")
+                        stop()
                         return
                     }
                     Log.d(TAG, "SpeechRecognizer onError=$error")

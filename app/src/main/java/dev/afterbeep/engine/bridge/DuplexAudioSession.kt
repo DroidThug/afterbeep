@@ -25,7 +25,7 @@ import kotlin.math.max
  */
 class DuplexAudioSession(
     private val router: AudioRouter,
-    private val socketOut: DataOutputStream,
+    @Volatile private var socketOut: DataOutputStream,
     private val isInCall: () -> Boolean,
     private val onEnded: (String) -> Unit,
     private val log: (String) -> Unit,
@@ -45,6 +45,10 @@ class DuplexAudioSession(
     private var playbackThread: Thread? = null
 
     val isActive: Boolean get() = active.get()
+
+    fun updateSocketOut(newOut: DataOutputStream) {
+        socketOut = newOut
+    }
 
     fun start(silenceLocal: Boolean) {
         if (!active.compareAndSet(false, true)) return

@@ -44,7 +44,12 @@ class ScreeningService : Service() {
             }
         }
 
-        val notif = buildNotification(this, coord.state.value)
+        val cur = coord.state.value
+        if (!cur.active) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val notif = buildNotification(this, cur)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {

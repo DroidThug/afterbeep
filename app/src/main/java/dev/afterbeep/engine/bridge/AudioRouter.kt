@@ -120,9 +120,9 @@ class OnePlusQualcommAudioRouter(
 
     override fun takeoverToLiveCall(saved: SavedAudioState) {
         runCatching {
-            setLocalRxMuted(false, saved)
-            // Transition back to MODE_IN_CALL (not MODE_NORMAL) so active cellular audio stays routed
+            // Transition back to MODE_IN_CALL first so active cellular audio stays routed
             callAudio("setMode", MODE_IN_CALL)
+            setLocalRxMuted(false, saved)
             callAudio("setMicrophoneMute", false)
         }.onFailure { log("takeoverToLiveCall failed: $it") }
     }
@@ -143,7 +143,7 @@ class OnePlusQualcommAudioRouter(
             Class.forName("android.media.AudioSystem")
                 .getMethod("setParameters", String::class.java)
                 .invoke(null, kv)
-        }
+        }.onFailure { log("setParameters($kv) failed: $it") }
     }
 
     private fun callAudio(name: String, vararg vals: Any): Any? {
@@ -153,6 +153,7 @@ class OnePlusQualcommAudioRouter(
             val args = arrayOfNulls<Any>(params.size)
             var vi = 0
             var firstString = true
+            var ok = true
             for (i in params.indices) {
                 args[i] = when {
                     params[i] == Int::class.javaPrimitiveType ->
@@ -162,10 +163,13 @@ class OnePlusQualcommAudioRouter(
                     params[i] == String::class.java ->
                         if (firstString) { firstString = false; PKG_SHELL } else null
                     IBinder::class.java.isAssignableFrom(params[i]) -> modeToken
-                    else -> null
+                    else -> { ok = false; null }
                 }
             }
-            return runCatching { m.invoke(audioService, *args) }.getOrNull()
+            if (!ok || vi < vals.size) continue
+            return runCatching { m.invoke(audioService, *args) }
+                .onFailure { log("callAudio($name) failed: $it") }
+                .getOrNull()
         }
         return null
     }
