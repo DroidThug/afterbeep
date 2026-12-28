@@ -166,8 +166,9 @@ public final class Engine {
             return;
         }
 
-        // Stage 1: If live screening is enabled and the app bridge client is connected, hand off to it.
-        if (cfg.optBoolean("liveScreeningEnabled", false) && bridgeServer != null && bridgeServer.isClientConnected()) {
+        // Stage 1: If CallRouter selected LIVE_SCREEN and the app bridge client is connected, hand off to it.
+        if (route.getAction() == dev.afterbeep.engine.routing.CallRouteAction.LIVE_SCREEN
+                && bridgeServer != null && bridgeServer.isClientConnected()) {
             state = "screening";
             try {
                 if (bridgeServer.handleIncomingCall(number == null ? "" : number)) {

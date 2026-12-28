@@ -1,29 +1,34 @@
 package dev.afterbeep.engine.routing
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 enum class CallRouteAction {
-    /** Auto-decline immediately (e.g., India TRAI 140- telemarketing). */
+    /** Auto-decline immediately (e.g., India TRAI 140- telemarketing when enabled). */
     AUTO_DECLINE,
     /** Let the phone ring normally without screening/voicemail (e.g., starred contacts). */
     RING_THROUGH,
-    /** Screen / answer with a per-contact custom audio clip. */
+    /** Hand off to the Stage 1 duplex bridge for live screening. */
+    LIVE_SCREEN,
+    /** Answer via offline voicemail with a per-contact custom audio clip. */
     CUSTOM_CLIP,
-    /** Screen / answer with default greeting (tagged if TRAI 1600 bank/service). */
-    SCREEN_DEFAULT,
+    /** Answer via offline voicemail with default greeting. */
+    VOICEMAIL_DEFAULT,
 }
 
 data class CallRouteDecision(
     val action: CallRouteAction,
     val reason: String,
     val customClipFile: String? = null,
+    val isKnownContact: Boolean = false,
     val isTrai1600Service: Boolean = false,
 )
 
 /**
  * Pure-JVM deterministic call router shared by the shell-uid Engine and the main Android app.
- * Handles India TRAI prefixes (140- spam vs 1600- transactional/bank), ring-through allowlist,
- * and per-contact custom audio clips.
+ *
+ * All TRAI and live-screening rules are strictly opt-in (default false) so behavior matches
+ * stock Afterbeep out of the box.
  */
 object CallRouter {
 
@@ -31,19 +36,31 @@ object CallRouter {
     fun evaluate(cfg: JSONObject, rawNumber: String?): CallRouteDecision {
         val number = rawNumber?.trim().orEmpty()
         val digits = normalizeIndiaDigits(number)
+        val tail = digitsTail(number)
+        val isKnown = isInList(cfg.optJSONArray("knownNumbers"), tail)
+        val is1600 = cfg.optBoolean("tagTrai1600", false) && isTrai1600Service(digits)
 
-        // 1. TRAI 140- telemarketing auto-decline (India DND commercial prefix)
-        if (cfg.optBoolean("autoDeclineTrai140", true) && isTrai140Spam(digits)) {
-            return CallRouteDecision(CallRouteAction.AUTO_DECLINE, "trai_140_spam")
+        // 1. Optional TRAI 140- telemarketing auto-decline (OFF by default)
+        if (cfg.optBoolean("autoDeclineTrai140", false) && isTrai140Spam(digits)) {
+            return CallRouteDecision(CallRouteAction.AUTO_DECLINE, "trai_140_spam", isKnownContact = isKnown)
         }
 
         // 2. Ring-through allowlist (e.g., starred / favourite contacts)
-        if (isInList(cfg.optJSONArray("ringThrough"), number)) {
-            return CallRouteDecision(CallRouteAction.RING_THROUGH, "ring_through")
+        if (isInList(cfg.optJSONArray("ringThrough"), tail)) {
+            return CallRouteDecision(CallRouteAction.RING_THROUGH, "ring_through", isKnownContact = isKnown)
         }
 
-        // 3. Per-contact custom audio clip mapping: { "<10-digit-tail>": "clip_name.wav" }
-        val tail = digitsTail(number)
+        // 3. Explicit per-contact live-screen list (works for specific saved contacts)
+        if (isInList(cfg.optJSONArray("liveScreenContacts"), tail)) {
+            return CallRouteDecision(
+                action = CallRouteAction.LIVE_SCREEN,
+                reason = "known_screen_list",
+                isKnownContact = isKnown,
+                isTrai1600Service = is1600,
+            )
+        }
+
+        // 4. Per-contact custom audio clip override (under clips/)
         val clips = cfg.optJSONObject("contactClips")
         if (tail.isNotEmpty() && clips != null) {
             val clip = clips.optString(tail, "")
@@ -52,15 +69,33 @@ object CallRouter {
                     action = CallRouteAction.CUSTOM_CLIP,
                     reason = "contact_clip",
                     customClipFile = clip,
+                    isKnownContact = isKnown,
+                    isTrai1600Service = is1600,
                 )
             }
         }
 
-        // 4. TRAI 1600- transactional/banking/service calls (never auto-decline; tag for screening)
-        val is1600 = isTrai1600Service(digits)
+        // 5. Caller-group live screening defaults (both OFF by default)
+        val liveScreenUnknown = cfg.optBoolean("liveScreenUnknown", false)
+        val liveScreenKnown = cfg.optBoolean("liveScreenKnown", false)
+        if ((!isKnown && liveScreenUnknown) || (isKnown && liveScreenKnown)) {
+            return CallRouteDecision(
+                action = CallRouteAction.LIVE_SCREEN,
+                reason = when {
+                    is1600 -> "trai_1600_service"
+                    isKnown -> "live_screen_known"
+                    else -> "live_screen_unknown"
+                },
+                isKnownContact = isKnown,
+                isTrai1600Service = is1600,
+            )
+        }
+
+        // 6. Default: standard offline voicemail after ringSeconds
         return CallRouteDecision(
-            action = CallRouteAction.SCREEN_DEFAULT,
+            action = CallRouteAction.VOICEMAIL_DEFAULT,
             reason = if (is1600) "trai_1600_service" else "default",
+            isKnownContact = isKnown,
             isTrai1600Service = is1600,
         )
     }
@@ -90,12 +125,10 @@ object CallRouter {
         return if (d.length > 10) d.substring(d.length - 10) else d
     }
 
-    private fun isInList(arr: org.json.JSONArray?, number: String): Boolean {
-        if (arr == null || number.isEmpty()) return false
-        val target = digitsTail(number)
-        if (target.isEmpty()) return false
+    private fun isInList(arr: JSONArray?, targetTail: String): Boolean {
+        if (arr == null || targetTail.isEmpty()) return false
         for (i in 0 until arr.length()) {
-            if (digitsTail(arr.optString(i)) == target) return true
+            if (digitsTail(arr.optString(i)) == targetTail) return true
         }
         return false
     }

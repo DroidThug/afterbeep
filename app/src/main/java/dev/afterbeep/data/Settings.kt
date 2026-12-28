@@ -19,10 +19,16 @@ data class AppSettings(
     val statusNotification: Boolean = true,
     /** Engine rejects every "Allow debugging?" prompt; new computers only via Wireless-debugging pairing code. */
     val lockDebugging: Boolean = true,
-    /** Auto-decline India TRAI 140- telemarketing prefixes immediately. */
-    val autoDeclineTrai140: Boolean = true,
-    /** Opt-in: route unknown calls through the Stage 1 duplex LocalServerSocket bridge. */
-    val liveScreeningEnabled: Boolean = false,
+    /** Opt-in: auto-decline India TRAI 140- telemarketing prefixes immediately. */
+    val autoDeclineTrai140: Boolean = false,
+    /** Opt-in: tag India TRAI 1600- transactional/bank calls during screening. */
+    val tagTrai1600: Boolean = false,
+    /** Opt-in: route unknown numbers through the Stage 1 duplex bridge for live screening. */
+    val liveScreenUnknown: Boolean = false,
+    /** Opt-in: also live-screen saved (non-starred) contacts. */
+    val liveScreenKnown: Boolean = false,
+    /** JSON array of specific saved-contact numbers to auto-screen even when liveScreenKnown is off. */
+    val liveScreenContactsJson: String = "[]",
     /** JSON object mapping 10-digit number tail -> custom clip filename under clips/. */
     val contactClipsJson: String = "{}",
     val greetingText: String = DEFAULT_GREETING,
@@ -50,8 +56,11 @@ class SettingsStore(ctx: Context) {
         engineWanted = prefs.getBoolean("engineWanted", false),
         statusNotification = prefs.getBoolean("statusNotification", true),
         lockDebugging = prefs.getBoolean("lockDebugging", true),
-        autoDeclineTrai140 = prefs.getBoolean("autoDeclineTrai140", true),
-        liveScreeningEnabled = prefs.getBoolean("liveScreeningEnabled", false),
+        autoDeclineTrai140 = prefs.getBoolean("autoDeclineTrai140", false),
+        tagTrai1600 = prefs.getBoolean("tagTrai1600", false),
+        liveScreenUnknown = prefs.getBoolean("liveScreenUnknown", false),
+        liveScreenKnown = prefs.getBoolean("liveScreenKnown", false),
+        liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
         contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
@@ -71,7 +80,10 @@ class SettingsStore(ctx: Context) {
             .putBoolean("statusNotification", s.statusNotification)
             .putBoolean("lockDebugging", s.lockDebugging)
             .putBoolean("autoDeclineTrai140", s.autoDeclineTrai140)
-            .putBoolean("liveScreeningEnabled", s.liveScreeningEnabled)
+            .putBoolean("tagTrai1600", s.tagTrai1600)
+            .putBoolean("liveScreenUnknown", s.liveScreenUnknown)
+            .putBoolean("liveScreenKnown", s.liveScreenKnown)
+            .putString("liveScreenContactsJson", s.liveScreenContactsJson)
             .putString("contactClipsJson", s.contactClipsJson)
             .putString("greetingText", s.greetingText)
             .apply()

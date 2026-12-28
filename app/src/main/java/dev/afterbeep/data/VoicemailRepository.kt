@@ -113,6 +113,25 @@ class VoicemailRepository(private val ctx: Context) {
         }.getOrDefault(emptyList())
     }
 
+    /** Normalized 10-digit tails of all saved contacts so the shell daemon can distinguish known vs unknown callers. */
+    fun allContactNumberTails(): List<String> {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
+        return runCatching {
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null
+            )?.use { c ->
+                buildSet {
+                    while (c.moveToNext()) {
+                        val tail = dev.afterbeep.engine.routing.CallRouter.digitsTail(c.getString(0).orEmpty())
+                        if (tail.length >= 7) add(tail)
+                    }
+                }.toList()
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
     fun forgetWaveform(file: File) { waveCache.remove(file.path) }
 
     /** ~[bars] normalized RMS buckets for drawing a waveform. */
