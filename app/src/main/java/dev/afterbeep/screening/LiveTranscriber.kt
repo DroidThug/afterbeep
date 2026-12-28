@@ -1,0 +1,157 @@
+package dev.afterbeep.screening
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.Log
+import dev.afterbeep.engine.bridge.BridgeProtocol
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Pipes raw 16 kHz mono PCM16 downlink audio from the shell bridge directly into Android 13+'s
+ * on-device SpeechRecognizer via EXTRA_AUDIO_SOURCE (ParcelFileDescriptor pipe) for live en-IN
+ * transcription with zero bundled model weights.
+ */
+class LiveTranscriber(
+    private val ctx: Context,
+    private val onPartial: (String) -> Unit,
+    private val onFinal: (String) -> Unit,
+    private val onFirstSpeech: () -> Unit,
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val running = AtomicBoolean(false)
+    private val speechSeen = AtomicBoolean(false)
+
+    @Volatile private var recognizer: SpeechRecognizer? = null
+    @Volatile private var pipeRead: ParcelFileDescriptor? = null
+    @Volatile private var pipeWrite: ParcelFileDescriptor? = null
+    @Volatile private var pipeOut: OutputStream? = null
+
+    fun start() {
+        if (!running.compareAndSet(false, true)) return
+        speechSeen.set(false)
+        mainHandler.post { startSessionLocked() }
+    }
+
+    /** Called from BridgeClient IO thread for each 20 ms downlink PCM frame. */
+    fun feedPcm(pcm: ByteArray) {
+        if (!running.get()) return
+        val out = pipeOut ?: return
+        runCatching {
+            out.write(pcm)
+        }.onFailure {
+            // Pipe closed during recognizer restart; next restart replaces pipeOut
+        }
+    }
+
+    fun stop() {
+        if (!running.compareAndSet(true, false)) return
+        mainHandler.post { teardownSessionLocked() }
+    }
+
+    private fun startSessionLocked() {
+        if (!running.get()) return
+        teardownSessionLocked()
+
+        try {
+            val pipe = ParcelFileDescriptor.createPipe()
+            pipeRead = pipe[0]
+            pipeWrite = pipe[1]
+            pipeOut = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
+
+            val sr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
+            ) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(ctx)
+            }
+            recognizer = sr
+
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {
+                    if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
+                }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val text = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (text.isNotEmpty()) {
+                        if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
+                        onPartial(text)
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val text = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (text.isNotEmpty()) {
+                        if (speechSeen.compareAndSet(false, true)) onFirstSpeech()
+                        onFinal(text)
+                    }
+                    onPartial("")
+                    if (running.get()) mainHandler.postDelayed({ startSessionLocked() }, 120)
+                }
+
+                override fun onError(error: Int) {
+                    Log.d(TAG, "SpeechRecognizer onError=$error")
+                    onPartial("")
+                    if (running.get()) mainHandler.postDelayed({ startSessionLocked() }, 250)
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipeRead)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, BridgeProtocol.SAMPLE_RATE)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                }
+            }
+            sr.startListening(intent)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to start LiveTranscriber: ${t.message}")
+            teardownSessionLocked()
+        }
+    }
+
+    private fun teardownSessionLocked() {
+        runCatching { recognizer?.cancel(); recognizer?.destroy() }
+        recognizer = null
+        runCatching { pipeOut?.close() }
+        pipeOut = null
+        runCatching { pipeWrite?.close() }
+        pipeWrite = null
+        runCatching { pipeRead?.close() }
+        pipeRead = null
+    }
+
+    companion object {
+        private const val TAG = "LiveTranscriber"
+    }
+}

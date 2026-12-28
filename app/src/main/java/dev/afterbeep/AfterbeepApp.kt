@@ -15,6 +15,8 @@ class AfterbeepApp : Application(), Configuration.Provider {
         private set
     lateinit var engine: EngineController
         private set
+    lateinit var screening: dev.afterbeep.screening.ScreeningCoordinator
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -31,6 +33,13 @@ class AfterbeepApp : Application(), Configuration.Provider {
             NotificationChannel(CH_SETUP, "Setup & engine", NotificationManager.IMPORTANCE_HIGH)
                 .apply { description = "Pairing and engine status" }
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_SCREENING, "Live call screening", NotificationManager.IMPORTANCE_HIGH)
+                .apply {
+                    description = "Interactive live transcript and call takeover controls"
+                    setSound(null, null)
+                }
+        )
 
         nm.createNotificationChannel(
             // HIGH so it ranks at the top of the shade; it's always posted silent, so it never pops up as a banner.
@@ -45,6 +54,7 @@ class AfterbeepApp : Application(), Configuration.Provider {
 
         repository = VoicemailRepository(this)
         engine = EngineController(this)
+        screening = dev.afterbeep.screening.ScreeningCoordinator(this)
         engine.syncConfig()
     }
 
@@ -55,6 +65,7 @@ class AfterbeepApp : Application(), Configuration.Provider {
         const val CH_MESSAGES = "messages"
         const val CH_SETUP = "setup"
         const val CH_STATUS = "status_v3"
+        const val CH_SCREENING = "screening"
         lateinit var instance: AfterbeepApp
             private set
     }

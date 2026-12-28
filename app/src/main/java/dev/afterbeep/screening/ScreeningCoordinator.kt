@@ -1,0 +1,253 @@
+package dev.afterbeep.screening
+
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.Ringtone
+import android.media.RingtoneManager
+import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.engine.bridge.BridgeEvent
+import dev.afterbeep.engine.routing.CallRouter
+import dev.afterbeep.ui.ScreeningActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+data class TranscriptLine(
+    val fromCaller: Boolean,
+    val text: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+data class QuickReplyChip(
+    val id: String,
+    val label: String,
+    val spokenText: String,
+)
+
+enum class ScreeningPhase { IDLE, ANSWERING, GREETING, LISTENING, SPEAKING }
+
+data class ScreeningUiState(
+    val active: Boolean = false,
+    val callerNumber: String = "",
+    val callerName: String? = null,
+    val isTrai1600: Boolean = false,
+    val phase: ScreeningPhase = ScreeningPhase.IDLE,
+    val transcript: List<TranscriptLine> = emptyList(),
+    val partialText: String = "",
+    val earPeekEnabled: Boolean = false,
+    val syntheticRinging: Boolean = false,
+) {
+    val displayName: String get() = callerName ?: callerNumber.ifBlank { "Unknown caller" }
+}
+
+/**
+ * Coordinates live call screening between the shell BridgeClient, LiveTranscriber,
+ * QuickReplyEngine, ScreeningService notification, and ScreeningActivity bottom sheet.
+ */
+class ScreeningCoordinator(private val app: AfterbeepApp) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bridge get() = app.engine.bridge
+    private val repo get() = app.repository
+    private val replies = QuickReplyEngine(app, bridge)
+    private val repliesDir: File get() = File(repo.dataDir, "replies").also { it.mkdirs() }
+
+    private val _state = MutableStateFlow(ScreeningUiState())
+    val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
+
+    @Volatile private var transcriber: LiveTranscriber? = null
+    @Volatile private var syntheticRingtone: Ringtone? = null
+
+    val defaultChips = listOf(
+        QuickReplyChip("who", "Who's calling?", "Could you tell me your name and why you're calling?"),
+        QuickReplyChip("gate", "Leave at gate", "Please leave it at the security gate. Thank you."),
+        QuickReplyChip("callback", "I'll call back", "I can't talk right now, I'll call you back shortly."),
+        QuickReplyChip("urgent", "Is it urgent?", "I'm busy at the moment. Is this urgent?"),
+    )
+
+    init {
+        // Connect bridge only when live screening is enabled (zero idle overhead otherwise)
+        scope.launch {
+            repo.settings.state.collect { s ->
+                val wantBridge = s.liveScreenUnknown || s.liveScreenKnown || s.liveScreenContactsJson.length > 2
+                if (wantBridge) bridge.start() else bridge.stop()
+            }
+        }
+        scope.launch {
+            bridge.events.collect { ev -> handleEvent(ev) }
+        }
+    }
+
+    private fun handleEvent(ev: BridgeEvent) {
+        when (ev) {
+            is BridgeEvent.CallRinging -> onCallRinging(ev.number)
+            is BridgeEvent.CallAnswered -> onCallAnswered()
+            is BridgeEvent.DownlinkPcm -> transcriber?.feedPcm(ev.pcm)
+            is BridgeEvent.CallEnded -> onCallEnded()
+        }
+    }
+
+    private fun onCallRinging(number: String) {
+        val digits = CallRouter.normalizeIndiaDigits(number)
+        val is1600 = repo.settings.state.value.tagTrai1600 && CallRouter.isTrai1600Service(digits)
+        val name = repo.lookupName(number)
+        _state.value = ScreeningUiState(
+            active = true,
+            callerNumber = number,
+            callerName = name,
+            isTrai1600 = is1600,
+            phase = ScreeningPhase.ANSWERING,
+        )
+        replies.warmUpTts()
+        ScreeningService.start(app)
+        bridge.answerCall(silenceLocal = repo.settings.state.value.silenceLocal)
+    }
+
+    private fun onCallAnswered() {
+        _state.update { it.copy(phase = ScreeningPhase.GREETING) }
+        val tr = LiveTranscriber(
+            ctx = app,
+            onPartial = { partial -> _state.update { it.copy(partialText = partial) } },
+            onFinal = { text ->
+                _state.update {
+                    it.copy(
+                        transcript = it.transcript + TranscriptLine(fromCaller = true, text = text),
+                        partialText = "",
+                    )
+                }
+                ScreeningService.updateNotification(app)
+            },
+            onFirstSpeech = {
+                // Apple-style flow: once the caller starts answering, pop the sheet & ring locally
+                startSyntheticRing()
+                launchScreeningSheet()
+            },
+        )
+        transcriber = tr
+        tr.start()
+
+        val greetingWav = repo.greetingFile
+        if (greetingWav.exists()) {
+            replies.playWavFile(greetingWav) {
+                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            }
+        } else {
+            val prompt = "Hi, could you tell me your name and why you're calling?"
+            _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, prompt)) }
+            replies.speakText(prompt) {
+                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            }
+        }
+    }
+
+    fun toggleEarPeek() {
+        val next = !_state.value.earPeekEnabled
+        stopSyntheticRing()
+        bridge.setEarPeek(next)
+        _state.update { it.copy(earPeekEnabled = next) }
+        ScreeningService.updateNotification(app)
+    }
+
+    fun sendQuickReply(chip: QuickReplyChip) {
+        stopSyntheticRing()
+        _state.update {
+            it.copy(
+                phase = ScreeningPhase.SPEAKING,
+                transcript = it.transcript + TranscriptLine(fromCaller = false, text = chip.spokenText),
+            )
+        }
+        val recordedClip = File(repliesDir, "${chip.id}.wav")
+        if (recordedClip.exists()) {
+            replies.playWavFile(recordedClip) {
+                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            }
+        } else {
+            replies.speakText(chip.spokenText) {
+                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            }
+        }
+    }
+
+    fun speakCustomText(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        stopSyntheticRing()
+        _state.update {
+            it.copy(
+                phase = ScreeningPhase.SPEAKING,
+                transcript = it.transcript + TranscriptLine(fromCaller = false, text = clean),
+            )
+        }
+        replies.speakText(clean) {
+            _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+        }
+    }
+
+    fun answerLive() {
+        stopSyntheticRing()
+        replies.cancelAndFlush()
+        transcriber?.stop()
+        transcriber = null
+        bridge.takeoverLiveCall()
+        _state.value = ScreeningUiState()
+        ScreeningService.stop(app)
+    }
+
+    fun hangup() {
+        stopSyntheticRing()
+        replies.cancelAndFlush()
+        transcriber?.stop()
+        transcriber = null
+        bridge.hangup()
+        _state.value = ScreeningUiState()
+        ScreeningService.stop(app)
+    }
+
+    private fun onCallEnded() {
+        stopSyntheticRing()
+        replies.cancelAndFlush()
+        transcriber?.stop()
+        transcriber = null
+        _state.value = ScreeningUiState()
+        ScreeningService.stop(app)
+    }
+
+    private fun startSyntheticRing() {
+        if (_state.value.syntheticRinging || !_state.value.active) return
+        bridge.setSyntheticRingMode(true)
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val rt = RingtoneManager.getRingtone(app, uri)
+            rt.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            rt.isLooping = true
+            rt.play()
+            syntheticRingtone = rt
+            _state.update { it.copy(syntheticRinging = true) }
+        }
+    }
+
+    fun stopSyntheticRing() {
+        if (!_state.value.syntheticRinging) return
+        runCatching { syntheticRingtone?.stop() }
+        syntheticRingtone = null
+        bridge.setSyntheticRingMode(false)
+        _state.update { it.copy(syntheticRinging = false) }
+    }
+
+    private fun launchScreeningSheet() {
+        runCatching {
+            app.startActivity(
+                Intent(app, ScreeningActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
+        }
+    }
+}

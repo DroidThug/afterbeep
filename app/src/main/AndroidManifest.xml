@@ -14,6 +14,7 @@
     <!-- Always-on "Voicemail on/off" status notification -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Android 16 Live Updates: lets the status notification be promoted (pinned on top, status-bar chip) -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Granted once over our own adb connection; lets us flip Wireless debugging on at boot to restart the engine. -->
@@ -44,6 +45,25 @@
 
         <!-- Pairing code typed into the notification while the Wireless debugging dialog stays open. -->
         <receiver android:name=".adb.PairingReplyReceiver" android:exported="false" />
+
+        <activity
+            android:name=".ui.ScreeningActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.Afterbeep.Translucent"
+            android:windowSoftInputMode="adjustResize" />
+
+        <service
+            android:name=".screening.ScreeningService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Active live call screening controls and real-time transcript" />
+        </service>
 
         <service
             android:name=".engine.StatusService"

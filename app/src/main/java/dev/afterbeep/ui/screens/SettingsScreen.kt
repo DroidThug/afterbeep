@@ -152,8 +152,27 @@ fun SettingsScreen(vm: MainViewModel) {
                 } else vm.updateSettings { it.copy(starredRingThrough = v) }
             }
             Divider()
-            ToggleRow("Auto-decline TRAI 140- spam", "Instantly hang up on 140- telemarketing prefixes; 1600- bank/service calls still screen normally", s.autoDeclineTrai140) { v ->
+            ToggleRow("Auto-decline TRAI 140- spam", "Opt-in: instantly hang up on 140- telemarketing prefixes", s.autoDeclineTrai140) { v ->
                 vm.updateSettings { it.copy(autoDeclineTrai140 = v) }
+            }
+            Divider()
+            ToggleRow("Tag TRAI 1600- service calls", "Opt-in: show a Bank/Service badge on 1600- transactional calls", s.tagTrai1600) { v ->
+                vm.updateSettings { it.copy(tagTrai1600 = v) }
+            }
+        }
+
+        SectionLabel("Live Screening (Beta)")
+        Card(padding = 6.dp) {
+            ToggleRow("Live-screen unknown callers", "Opt-in: silently answer unsaved numbers, show live transcript, then ring to take over", s.liveScreenUnknown) { v ->
+                if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                } else vm.updateSettings { it.copy(liveScreenUnknown = v) }
+            }
+            Divider()
+            ToggleRow("Live-screen saved contacts", "Opt-in: also live-screen non-starred saved contacts", s.liveScreenKnown) { v ->
+                if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                } else vm.updateSettings { it.copy(liveScreenKnown = v) }
             }
         }
 
