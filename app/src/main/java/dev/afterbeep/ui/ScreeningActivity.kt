@@ -111,6 +111,7 @@ class ScreeningActivity : ComponentActivity() {
                     onMinimize = { finish() },
                     onChip = { coord.sendQuickReply(it) },
                     onSpeak = { coord.speakCustomText(it) },
+                    onTyping = { coord.pauseSilenceMonitorForTyping() },
                     onTogglePeek = { coord.toggleEarPeek() },
                     onAnswerLive = { coord.answerLive() },
                     onHangup = { coord.hangup() },
@@ -139,6 +140,7 @@ private fun FullScreenScreeningUi(
     onMinimize: () -> Unit,
     onChip: (QuickReplyChip) -> Unit,
     onSpeak: (String) -> Unit,
+    onTyping: () -> Unit,
     onTogglePeek: () -> Unit,
     onAnswerLive: () -> Unit,
     onHangup: () -> Unit,
@@ -414,7 +416,10 @@ private fun FullScreenScreeningUi(
                     }
                     BasicTextField(
                         value = customText,
-                        onValueChange = { customText = it },
+                        onValueChange = {
+                            customText = it
+                            if (it.isNotEmpty()) onTyping()
+                        },
                         singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
                         cursorBrush = SolidColor(Color.White),

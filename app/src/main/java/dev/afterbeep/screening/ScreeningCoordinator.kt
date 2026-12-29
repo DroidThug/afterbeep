@@ -69,7 +69,9 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         onUplinkFlush = { recorder?.clearUplink() },
     )
     private val repliesDir: File get() = File(repo.dataDir, "replies").also { it.mkdirs() }
+    private val clipsDir: File get() = File(repo.dataDir, "clips").also { it.mkdirs() }
     private val screeningOpenerWav: File get() = File(repo.dataDir, "screening_opener.wav")
+    private val silenceMonitor = SilenceMonitor()
 
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
@@ -138,6 +140,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 // Gate echo/sidetone until both PCM streaming finishes AND OP_UPLINK_DRAINED confirms HAL drain
                 if (!isEchoGateClosed()) {
                     transcriber?.feedPcm(pcm)
+                    handleSilenceAction(silenceMonitor.onDownlinkPcm(pcm, _state.value.liveVoicemailMode))
                 }
             }
         }
@@ -149,13 +152,17 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             is BridgeEvent.CallAnswered -> onCallAnswered()
             is BridgeEvent.DownlinkPcm -> {
                 recorder?.onDownlink16k(ev.pcm)
-                if (!isEchoGateClosed()) transcriber?.feedPcm(ev.pcm)
+                if (!isEchoGateClosed()) {
+                    transcriber?.feedPcm(ev.pcm)
+                    handleSilenceAction(silenceMonitor.onDownlinkPcm(ev.pcm, _state.value.liveVoicemailMode))
+                }
             }
             is BridgeEvent.UplinkDrained -> {
                 if (ev.epoch > lastDrainedEpoch) lastDrainedEpoch = ev.epoch
                 if (awaitingDrainEpoch != null && ev.epoch >= (awaitingDrainEpoch ?: 0)) {
                     clearDrainWait()
                     _state.update { if (it.active && (it.phase == ScreeningPhase.GREETING || it.phase == ScreeningPhase.SPEAKING)) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                    if (_state.value.active) silenceMonitor.arm()
                 }
             }
             is BridgeEvent.CallEnded -> onCallEnded()
@@ -200,6 +207,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             callerNumber = cur.callerNumber,
             startedAtMs = if (cur.startedAtMs > 0L) cur.startedAtMs else System.currentTimeMillis(),
         )
+        silenceMonitor.reset()
         transcriber?.stop()
         val tr = LiveTranscriber(
             ctx = app,
@@ -238,21 +246,58 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             if (_state.value.active) launchScreeningSheet()
         }
 
-        // Use dedicated screening opener (never accidentally play the voicemail "after the beep" greeting.wav)
-        if (screeningOpenerWav.exists()) {
-            _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, "(Screening opener played)")) }
-            replies.playWavFile(screeningOpenerWav) {
-                markSpeechDone {
-                    _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+        // Opener resolution: per-contact clip -> opt-in known/unknown text -> screening_opener.wav -> default text
+        val settings = repo.settings.state.value
+        val tail = CallRouter.digitsTail(cur.callerNumber)
+        val contactClipFile = runCatching {
+            if (tail.isEmpty()) null
+            else {
+                val clipName = org.json.JSONObject(settings.contactClipsJson).optString(tail, "")
+                if (clipName.isNotEmpty()) File(clipsDir, clipName).takeIf { it.exists() } else null
+            }
+        }.getOrNull()
+        val groupPrompt = if (cur.callerName != null) {
+            settings.knownGreetingText.trim().takeIf { it.isNotEmpty() }
+        } else {
+            settings.unknownGreetingText.trim().takeIf { it.isNotEmpty() }
+        }
+
+        when {
+            contactClipFile != null -> {
+                _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, "(Custom contact opener played)")) }
+                replies.playWavFile(contactClipFile) {
+                    markSpeechDone {
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                        if (_state.value.active) silenceMonitor.arm()
+                    }
                 }
             }
-        } else {
-            val prompt = repo.settings.state.value.screeningOpenerText
-                .ifBlank { AppSettings.DEFAULT_SCREENING_OPENER }
-            _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, prompt)) }
-            replies.speakText(prompt) {
-                markSpeechDone {
-                    _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            groupPrompt != null -> {
+                _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, groupPrompt)) }
+                replies.speakText(groupPrompt) {
+                    markSpeechDone {
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                        if (_state.value.active) silenceMonitor.arm()
+                    }
+                }
+            }
+            screeningOpenerWav.exists() -> {
+                _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, "(Screening opener played)")) }
+                replies.playWavFile(screeningOpenerWav) {
+                    markSpeechDone {
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                        if (_state.value.active) silenceMonitor.arm()
+                    }
+                }
+            }
+            else -> {
+                val prompt = settings.screeningOpenerText.ifBlank { AppSettings.DEFAULT_SCREENING_OPENER }
+                _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, prompt)) }
+                replies.speakText(prompt) {
+                    markSpeechDone {
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                        if (_state.value.active) silenceMonitor.arm()
+                    }
                 }
             }
         }
@@ -288,6 +333,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         lastChipAtMs = now
         stopSyntheticRing()
         clearDrainWait()
+        silenceMonitor.onUserReplied()
         commitPendingPartial()
         val isVoicemailChip = chip.id == "voicemail"
         _state.update {
@@ -302,12 +348,14 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             replies.playWavFile(recordedClip) {
                 markSpeechDone {
                     _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                    if (_state.value.active) silenceMonitor.arm()
                 }
             }
         } else {
             replies.speakText(chip.spokenText) {
                 markSpeechDone {
                     _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                    if (_state.value.active) silenceMonitor.arm()
                 }
             }
         }
@@ -318,6 +366,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         if (clean.isEmpty()) return
         stopSyntheticRing()
         clearDrainWait()
+        silenceMonitor.onUserReplied()
         commitPendingPartial()
         _state.update {
             it.copy(
@@ -328,6 +377,40 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         replies.speakText(clean) {
             markSpeechDone {
                 _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                if (_state.value.active) silenceMonitor.arm()
+            }
+        }
+    }
+
+    /** Hold off dead-air prompts/auto-hangup for 6 s while the user types a reply. */
+    fun pauseSilenceMonitorForTyping() {
+        silenceMonitor.pauseForTyping(6_000L)
+    }
+
+    private fun handleSilenceAction(action: SilenceMonitor.Action) {
+        if (!_state.value.active) return
+        when (action) {
+            SilenceMonitor.Action.NONE -> Unit
+            SilenceMonitor.Action.PROMPT_CALLER -> {
+                val prompt = "Hello? Are you still there?"
+                clearDrainWait()
+                commitPendingPartial()
+                _state.update {
+                    it.copy(
+                        phase = ScreeningPhase.SPEAKING,
+                        transcript = it.transcript + TranscriptLine(fromCaller = false, text = prompt),
+                    )
+                }
+                replies.speakText(prompt) {
+                    markSpeechDone {
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                        if (_state.value.active) silenceMonitor.arm(afterPrompt = true)
+                    }
+                }
+            }
+            SilenceMonitor.Action.AUTO_HANGUP -> {
+                android.util.Log.i("Afterbeep", "SilenceMonitor: auto-hanging up after dead air")
+                hangup()
             }
         }
     }
@@ -356,6 +439,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private fun finalizeSession(isTakeover: Boolean) {
         stopSyntheticRing()
         clearDrainWait()
+        silenceMonitor.reset()
         commitPendingPartial()
         replies.cancelAndFlush()
         transcriber?.stop()

@@ -37,6 +37,10 @@ data class AppSettings(
     val comfortNoiseLsb: Int = 4,
     /** Dedicated live-screening opening prompt (separate from voicemail greeting.wav). */
     val screeningOpenerText: String = DEFAULT_SCREENING_OPENER,
+    /** Opt-in: custom greeting/opener text for saved contacts (blank = use default). */
+    val knownGreetingText: String = "",
+    /** Opt-in: custom greeting/opener text for unknown callers (blank = use default). */
+    val unknownGreetingText: String = "",
     /** JSON array of specific saved-contact numbers to auto-screen even when liveScreenKnown is off. */
     val liveScreenContactsJson: String = "[]",
     /** JSON object mapping 10-digit number tail -> custom clip filename under clips/. */
@@ -78,6 +82,8 @@ class SettingsStore(ctx: Context) {
         comfortNoiseLsb = prefs.getInt("comfortNoiseLsb", 4).coerceIn(0, 64),
         screeningOpenerText = prefs.getString("screeningOpenerText", AppSettings.DEFAULT_SCREENING_OPENER)
             ?: AppSettings.DEFAULT_SCREENING_OPENER,
+        knownGreetingText = prefs.getString("knownGreetingText", "") ?: "",
+        unknownGreetingText = prefs.getString("unknownGreetingText", "") ?: "",
         liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
         contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
@@ -106,6 +112,8 @@ class SettingsStore(ctx: Context) {
             .putInt("ttsLeadPadMs", s.ttsLeadPadMs)
             .putInt("comfortNoiseLsb", s.comfortNoiseLsb)
             .putString("screeningOpenerText", s.screeningOpenerText)
+            .putString("knownGreetingText", s.knownGreetingText)
+            .putString("unknownGreetingText", s.unknownGreetingText)
             .putString("liveScreenContactsJson", s.liveScreenContactsJson)
             .putString("contactClipsJson", s.contactClipsJson)
             .putString("greetingText", s.greetingText)

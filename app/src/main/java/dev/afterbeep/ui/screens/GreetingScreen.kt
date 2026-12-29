@@ -66,6 +66,8 @@ fun GreetingScreen(vm: MainViewModel) {
     val elapsed by vm.greeting.elapsedMs.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     var text by rememberSaveable(settings.greetingText) { mutableStateOf(settings.greetingText) }
+    var knownOpener by rememberSaveable(settings.knownGreetingText) { mutableStateOf(settings.knownGreetingText) }
+    var unknownOpener by rememberSaveable(settings.unknownGreetingText) { mutableStateOf(settings.unknownGreetingText) }
     val ctx = LocalContext.current
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) vm.recordGreeting() }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -149,6 +151,63 @@ fun GreetingScreen(vm: MainViewModel) {
                 ) { vm.generateGreeting(text) }
                 Spacer(Modifier.width(12.dp))
                 Text("Uses your phone's text-to-speech voice", style = MaterialTheme.typography.bodySmall, color = Ab.Faint)
+            }
+        }
+
+        // ---- per-group live screening openers (opt-in)
+        Card {
+            SectionLabel("Caller-group openers (opt-in)", Modifier.padding(start = 0.dp))
+            Text(
+                "Leave blank to use your default screening opener. Saved contacts and unknown numbers can each have their own prompt.",
+                style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text("Saved contacts", style = MaterialTheme.typography.labelLarge, color = Ab.Text)
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = knownOpener,
+                onValueChange = { knownOpener = it },
+                placeholder = { Text("Optional opener for known contacts", color = Ab.Faint) },
+                modifier = Modifier.fillMaxWidth(), minLines = 2,
+                textStyle = MaterialTheme.typography.bodyMedium,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Ab.Orange, unfocusedBorderColor = Ab.Outline,
+                    focusedContainerColor = Ab.Surface2, unfocusedContainerColor = Ab.Surface2, cursorColor = Ab.Orange,
+                ),
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Unknown callers", style = MaterialTheme.typography.labelLarge, color = Ab.Text)
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = unknownOpener,
+                onValueChange = { unknownOpener = it },
+                placeholder = { Text("Optional opener for unsaved numbers", color = Ab.Faint) },
+                modifier = Modifier.fillMaxWidth(), minLines = 2,
+                textStyle = MaterialTheme.typography.bodyMedium,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Ab.Orange, unfocusedBorderColor = Ab.Outline,
+                    focusedContainerColor = Ab.Surface2, unfocusedContainerColor = Ab.Surface2, cursorColor = Ab.Orange,
+                ),
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GhostButton("Save openers") {
+                    vm.updateSettings {
+                        it.copy(
+                            knownGreetingText = knownOpener.trim(),
+                            unknownGreetingText = unknownOpener.trim(),
+                        )
+                    }
+                }
+                if (knownOpener.isNotBlank() || unknownOpener.isNotBlank()) {
+                    GhostButton("Clear") {
+                        knownOpener = ""
+                        unknownOpener = ""
+                        vm.updateSettings { it.copy(knownGreetingText = "", unknownGreetingText = "") }
+                    }
+                }
             }
         }
     }
