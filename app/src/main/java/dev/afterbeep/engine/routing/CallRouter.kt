@@ -60,22 +60,14 @@ object CallRouter {
             )
         }
 
-        // 4. Per-contact custom audio clip override (under clips/)
+        // Check optional per-contact custom clip (under clips/) — used by either live screening or voicemail
         val clips = cfg.optJSONObject("contactClips")
-        if (tail.isNotEmpty() && clips != null) {
-            val clip = clips.optString(tail, "")
-            if (clip.isNotEmpty()) {
-                return CallRouteDecision(
-                    action = CallRouteAction.CUSTOM_CLIP,
-                    reason = "contact_clip",
-                    customClipFile = clip,
-                    isKnownContact = isKnown,
-                    isTrai1600Service = is1600,
-                )
-            }
-        }
+        val customClip = if (tail.isNotEmpty() && clips != null) {
+            clips.optString(tail, "").takeIf { it.isNotEmpty() }
+        } else null
 
-        // 5. Caller-group live screening defaults (both OFF by default)
+        // 4. Caller-group live screening defaults (both OFF by default)
+        // Checked BEFORE offline CUSTOM_CLIP so live-screened contacts still get live screening with their clip.
         val liveScreenUnknown = cfg.optBoolean("liveScreenUnknown", false)
         val liveScreenKnown = cfg.optBoolean("liveScreenKnown", false)
         if ((!isKnown && liveScreenUnknown) || (isKnown && liveScreenKnown)) {
@@ -86,6 +78,18 @@ object CallRouter {
                     isKnown -> "live_screen_known"
                     else -> "live_screen_unknown"
                 },
+                customClipFile = customClip,
+                isKnownContact = isKnown,
+                isTrai1600Service = is1600,
+            )
+        }
+
+        // 5. Per-contact custom audio clip override (offline voicemail when not live-screened)
+        if (customClip != null) {
+            return CallRouteDecision(
+                action = CallRouteAction.CUSTOM_CLIP,
+                reason = "contact_clip",
+                customClipFile = customClip,
                 isKnownContact = isKnown,
                 isTrai1600Service = is1600,
             )

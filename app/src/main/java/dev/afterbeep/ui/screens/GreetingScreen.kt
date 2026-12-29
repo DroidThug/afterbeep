@@ -2,6 +2,7 @@ package dev.afterbeep.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -26,7 +27,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -37,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,10 +72,62 @@ fun GreetingScreen(vm: MainViewModel) {
     var text by rememberSaveable(settings.greetingText) { mutableStateOf(settings.greetingText) }
     var knownOpener by rememberSaveable(settings.knownGreetingText) { mutableStateOf(settings.knownGreetingText) }
     var unknownOpener by rememberSaveable(settings.unknownGreetingText) { mutableStateOf(settings.unknownGreetingText) }
+    var selectedTail by rememberSaveable { mutableStateOf("") }
+    var selectedName by rememberSaveable { mutableStateOf("") }
+    var contactText by rememberSaveable { mutableStateOf("") }
     val ctx = LocalContext.current
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) vm.recordGreeting() }
+    val contactMicPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok && selectedTail.isNotBlank()) vm.recordContactClip(selectedTail, selectedName.ifBlank { selectedTail })
+    }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importGreeting(uri)
+    }
+    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val contactId = uri.lastPathSegment ?: return@runCatching
+            var displayName = ""
+            var rawNumber = ""
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ),
+                "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
+                arrayOf(contactId),
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    displayName = c.getString(0).orEmpty()
+                    rawNumber = c.getString(1).orEmpty()
+                }
+            }
+            val tail = dev.afterbeep.engine.routing.CallRouter.digitsTail(rawNumber)
+            if (tail.length >= 7) {
+                selectedTail = tail
+                selectedName = displayName.ifBlank { rawNumber }
+                if (contactText.isBlank()) {
+                    contactText = "Hey ${displayName.substringBefore(' ').ifBlank { "there" }}, I can't pick up right now — leave a message and I'll call you back!"
+                }
+            }
+        }
+    }
+    val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) contactPicker.launch(null)
+    }
+    val savedClips = remember(settings.contactClipsJson) {
+        runCatching {
+            val obj = org.json.JSONObject(settings.contactClipsJson)
+            buildList {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val tail = keys.next()
+                    add(tail to obj.optString(tail))
+                }
+            }.sortedBy { it.first }
+        }.getOrDefault(emptyList())
     }
 
     Column(
@@ -206,6 +262,95 @@ fun GreetingScreen(vm: MainViewModel) {
                         knownOpener = ""
                         unknownOpener = ""
                         vm.updateSettings { it.copy(knownGreetingText = "", unknownGreetingText = "") }
+                    }
+                }
+            }
+        }
+
+        // ---- per-contact custom greetings (shared by live screening and offline voicemail)
+        Card {
+            SectionLabel("Per-contact greetings", Modifier.padding(start = 0.dp))
+            Text(
+                "Give specific contacts their own recorded or generated clip — works for both live screening and offline voicemail.",
+                style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
+            )
+            Spacer(Modifier.height(12.dp))
+            GhostButton("Add contact") {
+                if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                    contactPicker.launch(null)
+                } else {
+                    contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                }
+            }
+
+            if (selectedTail.isNotBlank()) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "New clip for ${selectedName.ifBlank { selectedTail }} (…${selectedTail.takeLast(4)})",
+                    style = MaterialTheme.typography.labelLarge, color = Ab.Orange,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = contactText,
+                    onValueChange = { contactText = it },
+                    placeholder = { Text("Custom greeting text to synthesize", color = Ab.Faint) },
+                    modifier = Modifier.fillMaxWidth(), minLines = 2,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Ab.Orange, unfocusedBorderColor = Ab.Outline,
+                        focusedContainerColor = Ab.Surface2, unfocusedContainerColor = Ab.Surface2, cursorColor = Ab.Orange,
+                    ),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BeepButton(
+                        if (info.generating) "Creating…" else "Generate voice",
+                        enabled = !info.generating && contactText.isNotBlank(),
+                    ) {
+                        vm.generateContactClip(selectedTail, selectedName.ifBlank { selectedTail }, contactText)
+                    }
+                    GhostButton(if (recording) "Stop" else "Record") {
+                        when {
+                            recording -> vm.stopRecording()
+                            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
+                                vm.recordContactClip(selectedTail, selectedName.ifBlank { selectedTail })
+                            else -> contactMicPerm.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                }
+            }
+
+            if (savedClips.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    savedClips.forEach { (tail, _) ->
+                        val label = vm.lookupContactName(tail) ?: tail
+                        val playingMine = playback.key == "clip:$tail" && playback.playing
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Ab.Surface2)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayButton(playingMine, 36.dp) { vm.playContactClip(tail) }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(label, style = MaterialTheme.typography.labelLarge, color = Ab.Text)
+                                Text("…${tail.takeLast(4)}", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+                            }
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete contact greeting",
+                                tint = Ab.Red,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable { vm.deleteContactClip(tail) },
+                            )
+                        }
                     }
                 }
             }
