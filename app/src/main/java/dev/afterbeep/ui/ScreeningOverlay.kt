@@ -98,28 +98,38 @@ class ScreeningOverlay(
             PixelFormat.TRANSLUCENT,
         ).apply {
             if (isLocked) {
+                // Full-screen ColorOS dialer has "Incoming call" at ~29% from top and the green
+                // swipe-up arc at ~62% (phone button centered at ~71% / 29% from bottom).
+                // Place the pill cleanly in the open middle gap around ~46% from bottom.
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = (screenH * 0.28f).toInt()
+                y = (screenH * 0.46f).toInt()
             } else {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = (screenH * 0.20f).toInt()
+                y = (screenH * 0.22f).toInt()
             }
         }
 
         val pill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = pillDrawable(fill = COLOR_PILL_BG, stroke = COLOR_BORDER_WARM, radiusDp = 99)
-            setPadding(dp(18), dp(10), dp(10), dp(10))
-            elevation = dp(12).toFloat()
+            background = pillDrawable(fill = COLOR_PILL_BG, stroke = COLOR_BORDER, radiusDp = 99)
+            setPadding(dp(16), dp(8), dp(8), dp(8))
+            elevation = dp(14).toFloat()
+        }
+
+        val dot = View(context).apply {
+            background = pillDrawable(fill = COLOR_ORANGE, stroke = 0, radiusDp = 99)
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginEnd = dp(10)
+            }
         }
 
         val screenBtn = TextView(context).apply {
             text = "Screen call"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setTextColor(COLOR_ORANGE)
-            setPadding(dp(4), dp(4), dp(14), dp(4))
+            setTextColor(COLOR_TEXT)
+            setPadding(0, dp(4), dp(14), dp(4))
             setOnClickListener {
                 removeWindow()
                 coord.acceptManualScreening()
@@ -134,7 +144,7 @@ class ScreeningOverlay(
 
         val divider = View(context).apply {
             setBackgroundColor(COLOR_DIVIDER)
-            layoutParams = LinearLayout.LayoutParams(dp(1), dp(20)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(18)).apply {
                 marginEnd = dp(4)
             }
         }
@@ -147,13 +157,14 @@ class ScreeningOverlay(
             gravity = Gravity.CENTER
             setTextColor(COLOR_MUTED)
             background = pillDrawable(fill = Color.TRANSPARENT, stroke = 0, radiusDp = 99)
-            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
             setOnClickListener {
                 dismissedCallStartMs = currentState.startedAtMs
                 removeWindow()
             }
         }
 
+        pill.addView(dot)
         pill.addView(screenBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         pill.addView(divider)
         pill.addView(dismissBtn)
@@ -197,9 +208,10 @@ class ScreeningOverlay(
 
     companion object {
         private const val TAG = "ScreeningOverlay"
-        private val COLOR_PILL_BG = Color.argb(232, 18, 20, 26)
-        private val COLOR_BORDER_WARM = Color.argb(120, 255, 138, 76)
+        private val COLOR_PILL_BG = Color.argb(242, 22, 24, 30)
+        private val COLOR_BORDER = Color.argb(72, 255, 255, 255)
         private val COLOR_DIVIDER = Color.argb(56, 255, 255, 255)
+        private val COLOR_TEXT = Color.parseColor("#F3F4F7")
         private val COLOR_ORANGE = Color.parseColor("#FF8A4C")
         private val COLOR_MUTED = Color.parseColor("#B5BAC7")
     }
