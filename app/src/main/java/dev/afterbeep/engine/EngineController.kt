@@ -311,6 +311,18 @@ class EngineController(private val app: AfterbeepApp) {
                 val apk = app.applicationInfo.sourceDir
                 val dir = repo.dataDir.absolutePath
                 val appUid = android.os.Process.myUid()
+                // One-tap idempotent uid 2000 provisioning (overlay, background execution, Doze exemption, active bucket)
+                runCatching {
+                    val pkg = app.packageName
+                    shell(
+                        adb,
+                        "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
+                            "cmd appops set $pkg RUN_IN_BACKGROUND allow; " +
+                            "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow; " +
+                            "dumpsys deviceidle whitelist +$pkg; " +
+                            "am set-standby-bucket $pkg active"
+                    )
+                }.onFailure { slog("provisioning skipped: ${it.message}") }
                 // Never kill the running engine: the new one asks it to hand over and it finishes any call first.
                 // adbd's legacy "shell:" runs under a pty and kills the group the moment the shell exits —
                 // linger so setsid has detached the engine before that happens.

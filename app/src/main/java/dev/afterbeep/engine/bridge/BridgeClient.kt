@@ -30,6 +30,7 @@ sealed interface BridgeEvent {
     data object CallAnswered : BridgeEvent
     data class DownlinkPcm(val pcm: ByteArray) : BridgeEvent
     data class CallEnded(val reason: String) : BridgeEvent
+    data class UplinkDrained(val epoch: Int) : BridgeEvent
 }
 
 /**
@@ -120,6 +121,8 @@ class BridgeClient(private val dataDir: File) {
                                 _downlinkPcm.tryEmit(frame.payload)
                             BridgeProtocol.OP_CALL_ENDED ->
                                 _controlEvents.tryEmit(BridgeEvent.CallEnded(String(frame.payload, Charsets.UTF_8)))
+                            BridgeProtocol.OP_UPLINK_DRAINED ->
+                                _controlEvents.tryEmit(BridgeEvent.UplinkDrained(frame.epoch))
                         }
                     }
                 } catch (t: Throwable) {

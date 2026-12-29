@@ -77,6 +77,29 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private var partialTimeoutJob: Job? = null
     @Volatile private var lastChipId: String? = null
     @Volatile private var lastChipAtMs: Long = 0L
+    @Volatile private var awaitingDrainEpoch: Int? = null
+    private var drainFallbackJob: Job? = null
+
+    private fun isEchoGateClosed(): Boolean = replies.isStreaming || awaitingDrainEpoch != null
+
+    private fun clearDrainWait() {
+        drainFallbackJob?.cancel()
+        drainFallbackJob = null
+        awaitingDrainEpoch = null
+    }
+
+    private fun markSpeechDone(onSettled: () -> Unit) {
+        val epoch = bridge.currentEpoch
+        awaitingDrainEpoch = epoch
+        drainFallbackJob?.cancel()
+        drainFallbackJob = scope.launch {
+            delay(500)
+            if (awaitingDrainEpoch == epoch) {
+                awaitingDrainEpoch = null
+                onSettled()
+            }
+        }
+    }
 
     val defaultChips = listOf(
         QuickReplyChip("name", "Ask name", "Could you share your name, please?"),
@@ -98,8 +121,8 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         }
         scope.launch {
             bridge.downlinkPcm.collect { pcm ->
-                // Gate echo/sidetone only while PCM is actively streaming out to the caller
-                if (!replies.isStreaming) {
+                // Gate echo/sidetone until both PCM streaming finishes AND OP_UPLINK_DRAINED confirms HAL drain
+                if (!isEchoGateClosed()) {
                     transcriber?.feedPcm(pcm)
                 }
             }
@@ -111,7 +134,15 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             is BridgeEvent.CallRinging -> onCallRinging(ev.number, ev.manualOffer)
             is BridgeEvent.CallAnswered -> onCallAnswered()
             is BridgeEvent.DownlinkPcm -> {
-                if (!replies.isStreaming) transcriber?.feedPcm(ev.pcm)
+                if (!isEchoGateClosed()) transcriber?.feedPcm(ev.pcm)
+            }
+            is BridgeEvent.UplinkDrained -> {
+                if (awaitingDrainEpoch != null && ev.epoch >= (awaitingDrainEpoch ?: 0)) {
+                    drainFallbackJob?.cancel()
+                    drainFallbackJob = null
+                    awaitingDrainEpoch = null
+                    _state.update { if (it.active && (it.phase == ScreeningPhase.GREETING || it.phase == ScreeningPhase.SPEAKING)) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                }
             }
             is BridgeEvent.CallEnded -> onCallEnded()
         }
@@ -190,14 +221,18 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         if (screeningOpenerWav.exists()) {
             _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, "(Screening opener played)")) }
             replies.playWavFile(screeningOpenerWav) {
-                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                markSpeechDone {
+                    _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                }
             }
         } else {
             val prompt = repo.settings.state.value.screeningOpenerText
                 .ifBlank { AppSettings.DEFAULT_SCREENING_OPENER }
             _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, prompt)) }
             replies.speakText(prompt) {
-                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                markSpeechDone {
+                    _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                }
             }
         }
     }
@@ -231,6 +266,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         lastChipId = chip.id
         lastChipAtMs = now
         stopSyntheticRing()
+        clearDrainWait()
         commitPendingPartial()
         _state.update {
             it.copy(
@@ -241,11 +277,15 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         val recordedClip = File(repliesDir, "${chip.id}.wav")
         if (recordedClip.exists()) {
             replies.playWavFile(recordedClip) {
-                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                markSpeechDone {
+                    _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                }
             }
         } else {
             replies.speakText(chip.spokenText) {
-                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                markSpeechDone {
+                    _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                }
             }
         }
     }
@@ -254,6 +294,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         stopSyntheticRing()
+        clearDrainWait()
         commitPendingPartial()
         _state.update {
             it.copy(
@@ -262,13 +303,16 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             )
         }
         replies.speakText(clean) {
-            _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            markSpeechDone {
+                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            }
         }
     }
 
     fun answerLive() {
         android.util.Log.i("Afterbeep", "answerLive: requesting takeover to live call")
         stopSyntheticRing()
+        clearDrainWait()
         replies.cancelAndFlush()
         transcriber?.stop()
         transcriber = null
@@ -279,6 +323,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     fun hangup() {
         stopSyntheticRing()
+        clearDrainWait()
         replies.cancelAndFlush()
         transcriber?.stop()
         transcriber = null
@@ -289,6 +334,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     private fun onCallEnded() {
         stopSyntheticRing()
+        clearDrainWait()
         replies.cancelAndFlush()
         transcriber?.stop()
         transcriber = null

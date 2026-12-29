@@ -28,6 +28,7 @@ object BridgeProtocol {
     const val OP_DOWNLINK_PCM: Byte = 0x03      // raw 16 kHz mono PCM16
     const val OP_CALL_ENDED: Byte = 0x04        // UTF-8 reason ("caller_hangup" | "takeover" | "hangup_cmd" | "error")
     const val OP_PONG: Byte = 0x05              // empty
+    const val OP_UPLINK_DRAINED: Byte = 0x06    // empty; epoch = drained speech utterance epoch
 
     const val RING_MODE_AUTO = 0
     const val RING_MODE_MANUAL_OFFER = 1

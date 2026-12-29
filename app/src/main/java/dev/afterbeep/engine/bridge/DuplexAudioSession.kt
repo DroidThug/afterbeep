@@ -4,8 +4,10 @@ import android.content.AttributionSource
 import android.content.Context
 import android.content.ContextWrapper
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Process
@@ -34,6 +36,7 @@ class DuplexAudioSession(
     private val ended = AtomicBoolean(false)
     private val validEpoch = AtomicInteger(0)
     private val flushRequested = AtomicBoolean(false)
+    private val routeLost = AtomicBoolean(false)
     private val trackLock = Any()
 
     private data class UplinkChunk(val epoch: Int, val pcm: ByteArray)
@@ -41,6 +44,13 @@ class DuplexAudioSession(
 
     @Volatile private var savedAudio: SavedAudioState? = null
     @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var routingListener: AudioRouting.OnRoutingChangedListener? = null
+    @Volatile private var awaitingRouteGate = false
+    @Volatile private var totalWrittenFrames = 0L
+    @Volatile private var writtenSpeechFrames = 0L
+    @Volatile private var lastSpeechEndFrame = 0L
+    @Volatile private var lastSpeechEpoch = 0
+    @Volatile private var speechPendingEmit = false
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
 
@@ -71,11 +81,29 @@ class DuplexAudioSession(
         }
     }
 
-    /** Instant barge-in cancellation: drops stale frames and signals playbackLoop to reset the track cleanly. */
+    /** Instant barge-in cancellation: drops stale frames and signals playbackLoop to clear safely without pause/flush. */
     fun flushUplink(newEpoch: Int) {
         validEpoch.updateAndGet { max(it, newEpoch) }
         uplinkQueue.clear()
         flushRequested.set(true)
+        if (speechPendingEmit) {
+            speechPendingEmit = false
+            emitUplinkDrained(lastSpeechEpoch)
+        }
+    }
+
+    private fun emitUplinkDrained(epoch: Int) {
+        log("OP_UPLINK_DRAINED epoch=$epoch pendingMs=${pendingSpeechMs()}")
+        runCatching {
+            BridgeProtocol.writeFrame(socketOut, BridgeProtocol.OP_UPLINK_DRAINED, epoch)
+        }
+    }
+
+    fun pendingSpeechMs(): Long {
+        val t = audioTrack ?: return 0L
+        if (!speechPendingEmit) return 0L
+        val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        return max(0L, (lastSpeechEndFrame - head) * 1000L / BridgeProtocol.UPLINK_SAMPLE_RATE)
     }
 
     fun setLocalRxMuted(muted: Boolean) {
@@ -158,6 +186,21 @@ class DuplexAudioSession(
             val tx = router.findTelephonyTxDevice()
             val pref = tx != null && track.setPreferredDevice(tx)
             track.play()
+            val listener = AudioRouting.OnRoutingChangedListener { routing ->
+                val devType = routing?.routedDevice?.type
+                if (active.get() && devType != null && devType != AudioDeviceInfo.TYPE_TELEPHONY) {
+                    log("uplink route LOST -> deviceType=$devType (expected TYPE_TELEPHONY=18)")
+                    routeLost.set(true)
+                }
+            }
+            track.addOnRoutingChangedListener(listener, null)
+            routingListener = listener
+            routeLost.set(false)
+            awaitingRouteGate = true
+            totalWrittenFrames = 0L
+            writtenSpeechFrames = 0L
+            lastSpeechEndFrame = 0L
+            speechPendingEmit = false
             audioTrack = track
             log("uplink track opened 48k stereo preferred=$pref routed=${track.routedDevice?.type}")
             return track
@@ -165,12 +208,19 @@ class DuplexAudioSession(
     }
 
     private fun releaseTrack() {
-        val t = synchronized(trackLock) {
+        val pair = synchronized(trackLock) {
             val prev = audioTrack
+            val prevListener = routingListener
             audioTrack = null
-            prev
+            routingListener = null
+            awaitingRouteGate = false
+            speechPendingEmit = false
+            prev to prevListener
         }
+        val t = pair.first
+        val l = pair.second
         if (t != null) {
+            runCatching { if (l != null) t.removeOnRoutingChangedListener(l) }
             runCatching {
                 if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()
                 t.release()
@@ -284,6 +334,23 @@ class DuplexAudioSession(
                     // Drain stale queued audio cleanly without tearing down the HAL track
                     uplinkQueue.clear()
                 }
+                if (routeLost.getAndSet(false)) {
+                    consecutiveDeadErrors++
+                    val backoffMs = minOf(1000L, 150L shl (consecutiveDeadErrors - 1).coerceAtMost(3))
+                    nextTrackRetryMs = System.currentTimeMillis() + backoffMs
+                    log("uplink routeLost x$consecutiveDeadErrors -> releaseTrack + backoff ${backoffMs}ms")
+                    releaseTrack()
+                    continue
+                }
+                val activeTrack = audioTrack
+                if (activeTrack != null && speechPendingEmit) {
+                    val head = activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    if (head >= lastSpeechEndFrame) {
+                        val drainedEpoch = lastSpeechEpoch
+                        speechPendingEmit = false
+                        emitUplinkDrained(drainedEpoch)
+                    }
+                }
                 val now = System.currentTimeMillis()
                 if (audioTrack == null && now < nextTrackRetryMs) {
                     Thread.sleep(minOf(40L, nextTrackRetryMs - now))
@@ -307,9 +374,32 @@ class DuplexAudioSession(
                     log("openUplinkTrack failed x$consecutiveDeadErrors -> backoff ${backoffMs}ms")
                     continue
                 }
+                // Gate first real speech chunk on TYPE_TELEPHONY routing (write 10 ms silence frames up to 400 ms)
+                if (chunk != null && awaitingRouteGate) {
+                    val gateDeadline = System.currentTimeMillis() + 400L
+                    val silence10msBytes = BridgeProtocol.UPLINK_FRAME_BYTES_20MS // 1920 B = 10 ms stereo @ 48 kHz
+                    var routedOk = track.routedDevice?.type == AudioDeviceInfo.TYPE_TELEPHONY
+                    while (!routedOk && active.get() && !routeLost.get() && System.currentTimeMillis() < gateDeadline) {
+                        val cn = fillComfortNoiseFrame()
+                        val w = track.write(cn, 0, silence10msBytes, AudioTrack.WRITE_BLOCKING)
+                        if (w < 0) break
+                        totalWrittenFrames += w / 4L
+                        routedOk = track.routedDevice?.type == AudioDeviceInfo.TYPE_TELEPHONY
+                    }
+                    if (!routedOk) {
+                        consecutiveDeadErrors++
+                        val backoffMs = minOf(1000L, 150L shl (consecutiveDeadErrors - 1).coerceAtMost(3))
+                        nextTrackRetryMs = System.currentTimeMillis() + backoffMs
+                        log("uplink route gate TIMEOUT (routed=${track.routedDevice?.type}) x$consecutiveDeadErrors -> backoff ${backoffMs}ms")
+                        releaseTrack()
+                        continue
+                    }
+                    awaitingRouteGate = false
+                    log("uplink route gate READY routed=${track.routedDevice?.type}")
+                }
                 var offset = 0
                 val chunkEpoch = chunk?.epoch
-                while (offset < stereo.size && active.get() && (chunkEpoch == null || chunkEpoch >= validEpoch.get())) {
+                while (offset < stereo.size && active.get() && !routeLost.get() && (chunkEpoch == null || chunkEpoch >= validEpoch.get())) {
                     if (flushRequested.getAndSet(false)) {
                         uplinkQueue.clear()
                         break
@@ -339,6 +429,15 @@ class DuplexAudioSession(
                     if (written > 0) {
                         consecutiveDeadErrors = 0
                         nextTrackRetryMs = 0L
+                        val frames = written / 4L // stereo PCM16 = 4 bytes/frame
+                        totalWrittenFrames += frames
+                        if (chunkEpoch != null) {
+                            writtenSpeechFrames += frames
+                            // Track exact HAL playbackHeadPosition watermark for OP_UPLINK_DRAINED
+                            lastSpeechEndFrame = totalWrittenFrames
+                            lastSpeechEpoch = chunkEpoch
+                            speechPendingEmit = true
+                        }
                     }
                     offset += written
                 }
