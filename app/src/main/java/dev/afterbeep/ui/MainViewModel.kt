@@ -27,8 +27,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val engine = app.engine
     val player = Player()
     val clipsDir: File get() = File(repo.dataDir, "clips").also { it.mkdirs() }
-    @Volatile private var clipTargetOverride: File? = null
-    val greeting = GreetingManager(app) { clipTargetOverride ?: repo.greetingFile }
+    val knownGreetingFile: File get() = File(repo.dataDir, "known_greeting.wav")
+    val unknownGreetingFile: File get() = File(repo.dataDir, "unknown_greeting.wav")
+    val greeting = GreetingManager(app) { repo.greetingFile }
 
     val messages: StateFlow<List<Voicemail>> = repo.messages
     val settings: StateFlow<AppSettings> = repo.settings.state
@@ -114,7 +115,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun recordGreeting() {
         player.release()
         viewModelScope.launch {
-            val ok = greeting.record()
+            val ok = greeting.record(repo.greetingFile, label = "global")
             _toast.value = if (ok) "Greeting saved" else "Too short — try again"
             invalidateGreetingWave(); reloadGreeting()
         }
@@ -127,7 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(greetingText = text) }
         viewModelScope.launch {
             _greetingInfo.value = _greetingInfo.value.copy(generating = true)
-            val ok = greeting.synthesize(text)
+            val ok = greeting.synthesize(text, repo.greetingFile)
             _toast.value = if (ok) "Greeting created" else "Text-to-speech failed"
             invalidateGreetingWave(); reloadGreeting()
         }
@@ -137,9 +138,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         player.release()
         viewModelScope.launch {
             _greetingInfo.value = _greetingInfo.value.copy(generating = true)
-            val ok = dev.afterbeep.audio.AudioImporter.importToWav16k(app, uri, repo.greetingFile)
+            val ok = greeting.importAudio(uri, repo.greetingFile)
             _toast.value = if (ok) "Audio clip imported (16 kHz PCM)" else "Could not decode audio file"
             invalidateGreetingWave(); reloadGreeting()
+        }
+    }
+
+    /** Persist known/unknown group greetings and pre-synthesize WAVs for live+offline parity. */
+    fun saveGroupGreetings(knownText: String, unknownText: String) {
+        val cleanKnown = knownText.trim()
+        val cleanUnknown = unknownText.trim()
+        updateSettings {
+            it.copy(knownGreetingText = cleanKnown, unknownGreetingText = cleanUnknown)
+        }
+        viewModelScope.launch {
+            _greetingInfo.value = _greetingInfo.value.copy(generating = true)
+            var ok = true
+            if (cleanKnown.isNotEmpty()) {
+                ok = greeting.synthesize(cleanKnown, knownGreetingFile) && ok
+            } else {
+                runCatching { knownGreetingFile.delete() }
+            }
+            if (cleanUnknown.isNotEmpty()) {
+                ok = greeting.synthesize(cleanUnknown, unknownGreetingFile) && ok
+            } else {
+                runCatching { unknownGreetingFile.delete() }
+            }
+            _greetingInfo.value = _greetingInfo.value.copy(generating = false)
+            _toast.value = when {
+                cleanKnown.isEmpty() && cleanUnknown.isEmpty() -> "Cleared group greetings"
+                ok -> "Group greetings saved"
+                else -> "Saved text (voice generation failed)"
+            }
         }
     }
 
@@ -147,19 +177,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playGreeting() = player.toggle("greeting", repo.greetingFile)
 
-    // ---- per-contact greeting clips (stored under clips/<tail>.wav, mapped in contactClipsJson)
+    // ---- per-contact greeting clips (stored under clips/<tail>.wav, metadata in contactClipsMetaJson)
     fun contactClipFile(tail: String): File = File(clipsDir, "$tail.wav")
 
-    fun recordContactClip(tail: String, label: String) {
+    fun parseContactClipMetas(settings: AppSettings): List<ContactClipMeta> = runCatching {
+        val metaObj = JSONObject(settings.contactClipsMetaJson)
+        val mapObj = JSONObject(settings.contactClipsJson)
+        val keys = (buildSet {
+            val mk = metaObj.keys()
+            while (mk.hasNext()) add(mk.next())
+            val ck = mapObj.keys()
+            while (ck.hasNext()) add(ck.next())
+        }).sorted()
+        keys.map { tail ->
+            val m = metaObj.optJSONObject(tail)
+            val fileName = m?.optString("file").takeUnless { it.isNullOrBlank() }
+                ?: mapObj.optString(tail, "$tail.wav")
+            val f = File(clipsDir, fileName)
+            ContactClipMeta(
+                tail = tail,
+                file = fileName,
+                name = m?.optString("name").orEmpty().ifBlank { tail },
+                script = m?.optString("script").orEmpty(),
+                updatedAt = m?.optLong("updatedAt", 0L) ?: 0L,
+                durationMs = if (f.exists()) Wav.durationMs(f) else 0L,
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun recordContactClip(tail: String, label: String, script: String = "") {
         player.release()
         val cleanTail = dev.afterbeep.engine.routing.CallRouter.digitsTail(tail)
         if (cleanTail.length < 7) return
         val file = contactClipFile(cleanTail)
         viewModelScope.launch {
-            clipTargetOverride = file
-            val ok = try { greeting.record() } finally { clipTargetOverride = null }
+            val ok = greeting.record(file, label = "clip:$cleanTail")
             if (ok) {
-                putContactClip(cleanTail, file.name)
+                putContactClip(cleanTail, file.name, label, script)
                 _toast.value = "Saved greeting for $label"
             } else {
                 _toast.value = "Too short — try again"
@@ -171,17 +225,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         player.release()
         val cleanTail = dev.afterbeep.engine.routing.CallRouter.digitsTail(tail)
         if (cleanTail.length < 7 || text.isBlank()) return
+        val cleanText = text.trim()
         val file = contactClipFile(cleanTail)
         viewModelScope.launch {
             _greetingInfo.value = _greetingInfo.value.copy(generating = true)
-            clipTargetOverride = file
-            val ok = try { greeting.synthesize(text.trim()) } finally { clipTargetOverride = null }
+            val ok = greeting.synthesize(cleanText, file)
             _greetingInfo.value = _greetingInfo.value.copy(generating = false)
             if (ok) {
-                putContactClip(cleanTail, file.name)
+                putContactClip(cleanTail, file.name, label, cleanText)
                 _toast.value = "Created greeting for $label"
             } else {
                 _toast.value = "Text-to-speech failed"
+            }
+        }
+    }
+
+    fun importContactClip(tail: String, label: String, uri: Uri, script: String = "") {
+        player.release()
+        val cleanTail = dev.afterbeep.engine.routing.CallRouter.digitsTail(tail)
+        if (cleanTail.length < 7) return
+        val file = contactClipFile(cleanTail)
+        viewModelScope.launch {
+            _greetingInfo.value = _greetingInfo.value.copy(generating = true)
+            val ok = greeting.importAudio(uri, file)
+            _greetingInfo.value = _greetingInfo.value.copy(generating = false)
+            if (ok) {
+                putContactClip(cleanTail, file.name, label, script)
+                _toast.value = "Imported clip for $label"
+            } else {
+                _toast.value = "Could not decode audio file"
             }
         }
     }
@@ -192,9 +264,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (player.state.value.key == "clip:$cleanTail") player.release()
         runCatching { file.delete() }
         updateSettings { s ->
-            val obj = runCatching { JSONObject(s.contactClipsJson) }.getOrDefault(JSONObject())
-            obj.remove(cleanTail)
-            s.copy(contactClipsJson = obj.toString())
+            val mapObj = runCatching { JSONObject(s.contactClipsJson) }.getOrDefault(JSONObject())
+            val metaObj = runCatching { JSONObject(s.contactClipsMetaJson) }.getOrDefault(JSONObject())
+            mapObj.remove(cleanTail)
+            metaObj.remove(cleanTail)
+            s.copy(
+                contactClipsJson = mapObj.toString(),
+                contactClipsMetaJson = metaObj.toString(),
+            )
         }
         _toast.value = "Removed contact greeting"
     }
@@ -204,18 +281,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (file.exists()) player.toggle("clip:$tail", file)
     }
 
-    fun lookupContactName(tail: String): String? = repo.lookupName(tail)
-
-    private fun putContactClip(tail: String, fileName: String) {
+    private fun putContactClip(tail: String, fileName: String, name: String, script: String) {
         updateSettings { s ->
-            val obj = runCatching { JSONObject(s.contactClipsJson) }.getOrDefault(JSONObject())
-            obj.put(tail, fileName)
-            s.copy(contactClipsJson = obj.toString())
+            val mapObj = runCatching { JSONObject(s.contactClipsJson) }.getOrDefault(JSONObject())
+            val metaObj = runCatching { JSONObject(s.contactClipsMetaJson) }.getOrDefault(JSONObject())
+            mapObj.put(tail, fileName)
+            metaObj.put(
+                tail,
+                JSONObject()
+                    .put("file", fileName)
+                    .put("name", name.ifBlank { tail })
+                    .put("script", script.trim())
+                    .put("updatedAt", System.currentTimeMillis())
+            )
+            s.copy(
+                contactClipsJson = mapObj.toString(),
+                contactClipsMetaJson = metaObj.toString(),
+            )
         }
     }
 
     override fun onCleared() { player.release() }
 }
+
+data class ContactClipMeta(
+    val tail: String,
+    val file: String,
+    val name: String,
+    val script: String,
+    val updatedAt: Long,
+    val durationMs: Long,
+)
 
 data class GreetingInfo(
     val exists: Boolean = false,

@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -22,10 +23,12 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
-/** Creates greeting.wav (16-bit PCM mono) — the engine plays it into the call. */
-class GreetingManager(private val ctx: Context, private val target: () -> File) {
+/** Creates greeting.wav or per-contact/group WAV clips (16-bit PCM mono). */
+class GreetingManager(private val ctx: Context, private val defaultTarget: () -> File) {
     private val _recording = MutableStateFlow(false)
     val recording: StateFlow<Boolean> = _recording.asStateFlow()
+    private val _recordingTarget = MutableStateFlow<String?>(null)
+    val recordingTarget: StateFlow<String?> = _recordingTarget.asStateFlow()
     private val _level = MutableStateFlow(0f)
     val level: StateFlow<Float> = _level.asStateFlow()
     private val _elapsedMs = MutableStateFlow(0L)
@@ -33,17 +36,23 @@ class GreetingManager(private val ctx: Context, private val target: () -> File) 
 
     @Volatile private var stopRequested = false
 
-    /** Records from the mic until [stop] or [maxMs]. Writes atomically on success. */
+    /** Records from the mic until [stop] or [maxMs]. Writes atomically to [target] on success. */
     @SuppressLint("MissingPermission")
-    suspend fun record(maxMs: Long = 30_000): Boolean = withContext(Dispatchers.IO) {
+    suspend fun record(
+        target: File = defaultTarget(),
+        label: String = "global",
+        maxMs: Long = 30_000,
+    ): Boolean = withContext(Dispatchers.IO) {
         val rate = 48_000
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(min * 4, 48_000))
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return@withContext false }
-        val tmp = File(target().parentFile, "greeting.rec")
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.rec")
         stopRequested = false
         _recording.value = true
+        _recordingTarget.value = label
         val start = System.currentTimeMillis()
         var bytes = 0L
         try {
@@ -64,17 +73,28 @@ class GreetingManager(private val ctx: Context, private val target: () -> File) 
         } finally {
             rec.stop(); rec.release()
             _recording.value = false
+            _recordingTarget.value = null
             _level.value = 0f
         }
         if (bytes < rate) { tmp.delete(); return@withContext false } // < 0.5 s
         Wav.fixHeader(tmp, rate)
-        tmp.renameTo(target())
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        true
     }
 
     fun stop() { stopRequested = true }
 
-    /** Synthesizes [text] with the system TTS voice into greeting.wav. */
-    suspend fun synthesize(text: String): Boolean = withContext(Dispatchers.Main) {
+    /** Imports an audio URI, converting to 16 kHz mono PCM16 WAV at [target]. */
+    suspend fun importAudio(uri: Uri, target: File = defaultTarget()): Boolean {
+        target.parentFile?.mkdirs()
+        return AudioImporter.importToWav16k(ctx, uri, target)
+    }
+
+    /** Synthesizes [text] with the system TTS voice into [target]. */
+    suspend fun synthesize(text: String, target: File = defaultTarget()): Boolean = withContext(Dispatchers.Main) {
         val ready = CompletableDeferred<Boolean>()
         lateinit var tts: TextToSpeech
         tts = TextToSpeech(ctx) { ready.complete(it == TextToSpeech.SUCCESS) }
@@ -82,16 +102,26 @@ class GreetingManager(private val ctx: Context, private val target: () -> File) 
             if (!withTimeout(10_000) { ready.await() }) return@withContext false
             tts.language = Locale.getDefault()
             tts.setSpeechRate(0.95f)
-            val out = File(target().parentFile, "greeting.tts")
+            target.parentFile?.mkdirs()
+            val out = File(target.parentFile, "${target.name}.tts")
             val done = CompletableDeferred<Boolean>()
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
                 override fun onDone(id: String?) { done.complete(true) }
                 @Deprecated("Deprecated in Java") override fun onError(id: String?) { done.complete(false) }
             })
-            tts.synthesizeToFile(text, Bundle(), out, "greeting")
+            tts.synthesizeToFile(text, Bundle(), out, target.name)
             val ok = withTimeout(30_000) { done.await() }
-            if (ok && out.length() > 1000) withContext(Dispatchers.IO) { out.renameTo(target()) } else false
+            if (ok && out.length() > 1000) withContext(Dispatchers.IO) {
+                if (!out.renameTo(target)) {
+                    out.copyTo(target, overwrite = true)
+                    out.delete()
+                }
+                true
+            } else {
+                out.delete()
+                false
+            }
         } catch (t: Throwable) {
             false
         } finally {

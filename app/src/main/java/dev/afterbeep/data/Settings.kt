@@ -45,6 +45,8 @@ data class AppSettings(
     val liveScreenContactsJson: String = "[]",
     /** JSON object mapping 10-digit number tail -> custom clip filename under clips/. */
     val contactClipsJson: String = "{}",
+    /** Rich metadata per contact clip: tail -> { file, name, script, updatedAt }. */
+    val contactClipsMetaJson: String = "{}",
     val greetingText: String = DEFAULT_GREETING,
 ) {
     companion object {
@@ -86,6 +88,7 @@ class SettingsStore(ctx: Context) {
         unknownGreetingText = prefs.getString("unknownGreetingText", "") ?: "",
         liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
         contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
+        contactClipsMetaJson = prefs.getString("contactClipsMetaJson", "{}") ?: "{}",
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
 
@@ -116,6 +119,7 @@ class SettingsStore(ctx: Context) {
             .putString("unknownGreetingText", s.unknownGreetingText)
             .putString("liveScreenContactsJson", s.liveScreenContactsJson)
             .putString("contactClipsJson", s.contactClipsJson)
+            .putString("contactClipsMetaJson", s.contactClipsMetaJson)
             .putString("greetingText", s.greetingText)
             .apply()
         _state.value = s

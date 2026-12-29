@@ -76,6 +76,8 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     )
     private val repliesDir: File get() = File(repo.dataDir, "replies").also { it.mkdirs() }
     private val clipsDir: File get() = File(repo.dataDir, "clips").also { it.mkdirs() }
+    private val knownGreetingWav: File get() = File(repo.dataDir, "known_greeting.wav")
+    private val unknownGreetingWav: File get() = File(repo.dataDir, "unknown_greeting.wav")
     private val screeningOpenerWav: File get() = File(repo.dataDir, "screening_opener.wav")
     private val silenceMonitor = SilenceMonitor()
 
@@ -266,7 +268,13 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 if (clipName.isNotEmpty()) File(clipsDir, clipName).takeIf { it.exists() } else null
             }
         }.getOrNull()
-        val groupPrompt = if (cur.callerName != null) {
+        val isKnown = cur.callerName != null
+        val groupWav = if (isKnown) {
+            knownGreetingWav.takeIf { it.exists() }
+        } else {
+            unknownGreetingWav.takeIf { it.exists() }
+        }
+        val groupPrompt = if (isKnown) {
             settings.knownGreetingText.trim().takeIf { it.isNotEmpty() }
         } else {
             settings.unknownGreetingText.trim().takeIf { it.isNotEmpty() }
@@ -278,7 +286,17 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 replies.playWavFile(contactClipFile) {
                     markSpeechDone {
                         _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
-                        if (_state.value.active) silenceMonitor.arm()
+                        if (_state.value.active && !_state.value.chimeInEnabled) silenceMonitor.arm()
+                    }
+                }
+            }
+            groupWav != null -> {
+                val label = groupPrompt ?: if (isKnown) "(Known contact greeting played)" else "(Unknown caller greeting played)"
+                _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, label)) }
+                replies.playWavFile(groupWav) {
+                    markSpeechDone {
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                        if (_state.value.active && !_state.value.chimeInEnabled) silenceMonitor.arm()
                     }
                 }
             }
@@ -287,7 +305,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 replies.speakText(groupPrompt) {
                     markSpeechDone {
                         _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
-                        if (_state.value.active) silenceMonitor.arm()
+                        if (_state.value.active && !_state.value.chimeInEnabled) silenceMonitor.arm()
                     }
                 }
             }

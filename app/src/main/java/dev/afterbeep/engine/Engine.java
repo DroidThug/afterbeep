@@ -229,6 +229,10 @@ public final class Engine {
                 File custom = new File(clipsDir, route.getCustomClipFile());
                 if (custom.exists()) greeting = custom;
             }
+            if (greeting == null) {
+                File group = new File(dataDir, route.isKnownContact() ? "known_greeting.wav" : "unknown_greeting.wav");
+                if (group.exists()) greeting = group;
+            }
             if (greeting == null) greeting = new File(dataDir, "greeting.wav");
             if (greeting.exists()) {
                 playGreeting(greeting);

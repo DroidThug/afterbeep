@@ -1,6 +1,8 @@
 package dev.afterbeep.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,6 +68,8 @@ fun GreetingScreen(vm: MainViewModel) {
     val info by vm.greetingInfo.collectAsStateWithLifecycle()
     val playback by vm.player.state.collectAsStateWithLifecycle()
     val recording by vm.greeting.recording.collectAsStateWithLifecycle()
+    val recordingTarget by vm.greeting.recordingTarget.collectAsStateWithLifecycle()
+    val isGlobalRecording = recording && recordingTarget == "global"
     val level by vm.greeting.level.collectAsStateWithLifecycle()
     val elapsed by vm.greeting.elapsedMs.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -74,60 +78,58 @@ fun GreetingScreen(vm: MainViewModel) {
     var unknownOpener by rememberSaveable(settings.unknownGreetingText) { mutableStateOf(settings.unknownGreetingText) }
     var selectedTail by rememberSaveable { mutableStateOf("") }
     var selectedName by rememberSaveable { mutableStateOf("") }
+    var manualNumber by rememberSaveable { mutableStateOf("") }
     var contactText by rememberSaveable { mutableStateOf("") }
     val ctx = LocalContext.current
+    val savedClips = remember(settings.contactClipsJson, settings.contactClipsMetaJson) {
+        vm.parseContactClipMetas(settings)
+    }
+    val isContactRecording = recording && recordingTarget == "clip:$selectedTail"
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) vm.recordGreeting() }
     val contactMicPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok && selectedTail.isNotBlank()) vm.recordContactClip(selectedTail, selectedName.ifBlank { selectedTail })
+        if (ok && selectedTail.isNotBlank()) vm.recordContactClip(selectedTail, selectedName.ifBlank { selectedTail }, contactText)
     }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importGreeting(uri)
     }
-    val contactPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
+    val contactAudioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && selectedTail.isNotBlank()) {
+            vm.importContactClip(selectedTail, selectedName.ifBlank { selectedTail }, uri, contactText)
+        }
+    }
+    val phonePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val uri = if (res.resultCode == Activity.RESULT_OK) res.data?.data else null
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            val contactId = uri.lastPathSegment ?: return@runCatching
-            var displayName = ""
-            var rawNumber = ""
             ctx.contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                uri,
                 arrayOf(
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                     ContactsContract.CommonDataKinds.Phone.NUMBER,
                 ),
-                "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-                arrayOf(contactId),
-                null,
+                null, null, null,
             )?.use { c ->
                 if (c.moveToFirst()) {
-                    displayName = c.getString(0).orEmpty()
-                    rawNumber = c.getString(1).orEmpty()
-                }
-            }
-            val tail = dev.afterbeep.engine.routing.CallRouter.digitsTail(rawNumber)
-            if (tail.length >= 7) {
-                selectedTail = tail
-                selectedName = displayName.ifBlank { rawNumber }
-                if (contactText.isBlank()) {
-                    contactText = "Hey ${displayName.substringBefore(' ').ifBlank { "there" }}, I can't pick up right now — leave a message and I'll call you back!"
+                    val displayName = c.getString(0).orEmpty()
+                    val rawNumber = c.getString(1).orEmpty()
+                    val tail = dev.afterbeep.engine.routing.CallRouter.digitsTail(rawNumber)
+                    if (tail.length >= 7) {
+                        selectedTail = tail
+                        selectedName = displayName.ifBlank { rawNumber }
+                        manualNumber = rawNumber
+                        val existing = savedClips.firstOrNull { it.tail == tail }
+                        contactText = existing?.script?.takeIf { it.isNotBlank() }
+                            ?: "Hey ${displayName.substringBefore(' ').ifBlank { "there" }}, I can't pick up right now — leave a message and I'll call you back!"
+                    }
                 }
             }
         }
     }
-    val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) contactPicker.launch(null)
+    val launchPhonePicker = {
+        phonePicker.launch(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI))
     }
-    val savedClips = remember(settings.contactClipsJson) {
-        runCatching {
-            val obj = org.json.JSONObject(settings.contactClipsJson)
-            buildList {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val tail = keys.next()
-                    add(tail to obj.optString(tail))
-                }
-            }.sortedBy { it.first }
-        }.getOrDefault(emptyList())
+    val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) launchPhonePicker()
     }
 
     Column(
@@ -164,17 +166,18 @@ fun GreetingScreen(vm: MainViewModel) {
         Card {
             SectionLabel("Record your voice", Modifier.padding(start = 0.dp))
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                RecordButton(recording, level) {
+                RecordButton(isGlobalRecording, if (isGlobalRecording) level else 0f) {
                     when {
-                        recording -> vm.stopRecording()
+                        isGlobalRecording -> vm.stopRecording()
+                        recording -> Unit
                         ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> vm.recordGreeting()
                         else -> micPerm.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    if (recording) "Recording · ${formatDuration(elapsed)} — tap to finish" else "Tap to record (up to 30 s)",
-                    style = MaterialTheme.typography.labelLarge, color = if (recording) Ab.Coral else Ab.Muted,
+                    if (isGlobalRecording) "Recording · ${formatDuration(elapsed)} — tap to finish" else "Tap to record (up to 30 s)",
+                    style = MaterialTheme.typography.labelLarge, color = if (isGlobalRecording) Ab.Coral else Ab.Muted,
                 )
                 Spacer(Modifier.height(12.dp))
                 GhostButton("Import WAV / MP3 file") {
@@ -250,18 +253,13 @@ fun GreetingScreen(vm: MainViewModel) {
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GhostButton("Save openers") {
-                    vm.updateSettings {
-                        it.copy(
-                            knownGreetingText = knownOpener.trim(),
-                            unknownGreetingText = unknownOpener.trim(),
-                        )
-                    }
+                    vm.saveGroupGreetings(knownOpener, unknownOpener)
                 }
                 if (knownOpener.isNotBlank() || unknownOpener.isNotBlank()) {
                     GhostButton("Clear") {
                         knownOpener = ""
                         unknownOpener = ""
-                        vm.updateSettings { it.copy(knownGreetingText = "", unknownGreetingText = "") }
+                        vm.saveGroupGreetings("", "")
                     }
                 }
             }
@@ -271,22 +269,50 @@ fun GreetingScreen(vm: MainViewModel) {
         Card {
             SectionLabel("Per-contact greetings", Modifier.padding(start = 0.dp))
             Text(
-                "Give specific contacts their own recorded or generated clip — works for both live screening and offline voicemail.",
+                "Give specific numbers their own recorded, imported, or generated clip — works for both live screening and offline voicemail.",
                 style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
             )
             Spacer(Modifier.height(12.dp))
-            GhostButton("Add contact") {
-                if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
-                    contactPicker.launch(null)
-                } else {
-                    contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton("Pick phone number") {
+                    if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                        launchPhonePicker()
+                    } else {
+                        contactsPerm.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = manualNumber,
+                    onValueChange = { manualNumber = it },
+                    placeholder = { Text("Or enter number manually", color = Ab.Faint) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Ab.Orange, unfocusedBorderColor = Ab.Outline,
+                        focusedContainerColor = Ab.Surface2, unfocusedContainerColor = Ab.Surface2, cursorColor = Ab.Orange,
+                    ),
+                )
+                GhostButton("Use") {
+                    val tail = dev.afterbeep.engine.routing.CallRouter.digitsTail(manualNumber)
+                    if (tail.length >= 7) {
+                        selectedTail = tail
+                        val existing = savedClips.firstOrNull { it.tail == tail }
+                        selectedName = existing?.name ?: manualNumber.trim()
+                        contactText = existing?.script?.takeIf { it.isNotBlank() }
+                            ?: "Hi, I can't pick up right now — leave a message and I'll call you back!"
+                    }
                 }
             }
 
             if (selectedTail.isNotBlank()) {
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    "New clip for ${selectedName.ifBlank { selectedTail }} (…${selectedTail.takeLast(4)})",
+                    "Editing ${selectedName.ifBlank { selectedTail }} (…${selectedTail.takeLast(4)})",
                     style = MaterialTheme.typography.labelLarge, color = Ab.Orange,
                 )
                 Spacer(Modifier.height(6.dp))
@@ -310,13 +336,17 @@ fun GreetingScreen(vm: MainViewModel) {
                     ) {
                         vm.generateContactClip(selectedTail, selectedName.ifBlank { selectedTail }, contactText)
                     }
-                    GhostButton(if (recording) "Stop" else "Record") {
+                    GhostButton(if (isContactRecording) "Stop (${formatDuration(elapsed)})" else "Record") {
                         when {
-                            recording -> vm.stopRecording()
+                            isContactRecording -> vm.stopRecording()
+                            recording -> Unit
                             ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
-                                vm.recordContactClip(selectedTail, selectedName.ifBlank { selectedTail })
+                                vm.recordContactClip(selectedTail, selectedName.ifBlank { selectedTail }, contactText)
                             else -> contactMicPerm.launch(Manifest.permission.RECORD_AUDIO)
                         }
+                    }
+                    GhostButton("Import") {
+                        contactAudioPicker.launch(arrayOf("audio/*"))
                     }
                 }
             }
@@ -324,22 +354,30 @@ fun GreetingScreen(vm: MainViewModel) {
             if (savedClips.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    savedClips.forEach { (tail, _) ->
-                        val label = vm.lookupContactName(tail) ?: tail
-                        val playingMine = playback.key == "clip:$tail" && playback.playing
+                    savedClips.forEach { clip ->
+                        val playingMine = playback.key == "clip:${clip.tail}" && playback.playing
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Ab.Surface2)
+                                .background(if (selectedTail == clip.tail) Ab.Surface3 else Ab.Surface2)
+                                .clickable {
+                                    selectedTail = clip.tail
+                                    selectedName = clip.name
+                                    manualNumber = clip.tail
+                                    contactText = clip.script
+                                }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PlayButton(playingMine, 36.dp) { vm.playContactClip(tail) }
+                            PlayButton(playingMine, 36.dp) { vm.playContactClip(clip.tail) }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(label, style = MaterialTheme.typography.labelLarge, color = Ab.Text)
-                                Text("…${tail.takeLast(4)}", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+                                Text(clip.name, style = MaterialTheme.typography.labelLarge, color = Ab.Text)
+                                Text(
+                                    "…${clip.tail.takeLast(4)}" + if (clip.durationMs > 0) " · ${formatDuration(clip.durationMs)}" else "",
+                                    style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
+                                )
                             }
                             Icon(
                                 Icons.Rounded.DeleteOutline,
@@ -348,7 +386,14 @@ fun GreetingScreen(vm: MainViewModel) {
                                 modifier = Modifier
                                     .size(22.dp)
                                     .clip(CircleShape)
-                                    .clickable { vm.deleteContactClip(tail) },
+                                    .clickable {
+                                        if (selectedTail == clip.tail) {
+                                            selectedTail = ""
+                                            selectedName = ""
+                                            contactText = ""
+                                        }
+                                        vm.deleteContactClip(clip.tail)
+                                    },
                             )
                         }
                     }
