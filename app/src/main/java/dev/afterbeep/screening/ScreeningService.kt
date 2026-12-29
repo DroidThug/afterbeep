@@ -13,6 +13,12 @@ import androidx.core.app.NotificationCompat
 import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.R
 import dev.afterbeep.ui.ScreeningActivity
+import dev.afterbeep.ui.ScreeningOverlay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Active-call-only foreground service (zero idle overhead) that posts either:
@@ -20,6 +26,26 @@ import dev.afterbeep.ui.ScreeningActivity
  *  - The interactive Live Screening notification with Answer Live, Listen In, and Hang Up controls.
  */
 class ScreeningService : Service() {
+
+    private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var overlay: ScreeningOverlay? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val coord = AfterbeepApp.instance.screening
+        val ov = ScreeningOverlay(this, coord)
+        overlay = ov
+        overlayScope.launch {
+            coord.state.collect { st -> ov.update(st) }
+        }
+    }
+
+    override fun onDestroy() {
+        overlayScope.cancel()
+        overlay?.destroy()
+        overlay = null
+        super.onDestroy()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 

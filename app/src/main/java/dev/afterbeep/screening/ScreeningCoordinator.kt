@@ -4,6 +4,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.provider.Settings
 import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.data.AppSettings
 import dev.afterbeep.engine.bridge.BridgeEvent
@@ -210,11 +211,13 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         transcriber = tr
         tr.start()
         ScreeningService.updateNotification(app)
-        launchScreeningSheet()
-        // ColorOS InCallActivity re-fronts itself on RINGING -> ACTIVE; re-fire once after ~450 ms to stay on top
-        scope.launch {
-            delay(450)
-            if (_state.value.active) launchScreeningSheet()
+        if (!Settings.canDrawOverlays(app)) {
+            launchScreeningSheet()
+            // Fallback when overlay permission is revoked: re-fire once after ~450 ms as ColorOS InCallActivity re-fronts itself
+            scope.launch {
+                delay(450)
+                if (_state.value.active && !Settings.canDrawOverlays(app)) launchScreeningSheet()
+            }
         }
 
         // Use dedicated screening opener (never accidentally play the voicemail "after the beep" greeting.wav)
@@ -262,7 +265,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     fun sendQuickReply(chip: QuickReplyChip) {
         val now = System.currentTimeMillis()
-        if (chip.id == lastChipId && now - lastChipAtMs < 700L) return
+        if (chip.id == lastChipId && now - lastChipAtMs < 1200L) return
         lastChipId = chip.id
         lastChipAtMs = now
         stopSyntheticRing()
