@@ -79,6 +79,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     @Volatile private var lastChipId: String? = null
     @Volatile private var lastChipAtMs: Long = 0L
     @Volatile private var awaitingDrainEpoch: Int? = null
+    @Volatile private var lastDrainedEpoch: Int = 0
     private var drainFallbackJob: Job? = null
 
     private fun isEchoGateClosed(): Boolean = replies.isStreaming || awaitingDrainEpoch != null
@@ -91,6 +92,11 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     private fun markSpeechDone(onSettled: () -> Unit) {
         val epoch = bridge.currentEpoch
+        if (lastDrainedEpoch >= epoch) {
+            clearDrainWait()
+            onSettled()
+            return
+        }
         awaitingDrainEpoch = epoch
         drainFallbackJob?.cancel()
         drainFallbackJob = scope.launch {
@@ -138,10 +144,9 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 if (!isEchoGateClosed()) transcriber?.feedPcm(ev.pcm)
             }
             is BridgeEvent.UplinkDrained -> {
+                if (ev.epoch > lastDrainedEpoch) lastDrainedEpoch = ev.epoch
                 if (awaitingDrainEpoch != null && ev.epoch >= (awaitingDrainEpoch ?: 0)) {
-                    drainFallbackJob?.cancel()
-                    drainFallbackJob = null
-                    awaitingDrainEpoch = null
+                    clearDrainWait()
                     _state.update { if (it.active && (it.phase == ScreeningPhase.GREETING || it.phase == ScreeningPhase.SPEAKING)) it.copy(phase = ScreeningPhase.LISTENING) else it }
                 }
             }

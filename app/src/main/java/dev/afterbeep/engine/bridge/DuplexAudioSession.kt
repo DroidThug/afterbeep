@@ -188,7 +188,7 @@ class DuplexAudioSession(
             track.play()
             val listener = AudioRouting.OnRoutingChangedListener { routing ->
                 val devType = routing?.routedDevice?.type
-                if (active.get() && devType != null && devType != AudioDeviceInfo.TYPE_TELEPHONY) {
+                if (active.get() && !awaitingRouteGate && devType != null && devType != AudioDeviceInfo.TYPE_TELEPHONY) {
                     log("uplink route LOST -> deviceType=$devType (expected TYPE_TELEPHONY=18)")
                     routeLost.set(true)
                 }

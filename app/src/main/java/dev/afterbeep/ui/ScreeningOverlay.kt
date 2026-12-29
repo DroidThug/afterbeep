@@ -297,10 +297,11 @@ class ScreeningOverlay(
             lp.flags = baseFlags(focusable = true)
             runCatching { wm.updateViewLayout(root, lp) }
         }
-        input.requestFocus()
-        input.post {
+        input.postDelayed({
+            if (!inputFocused) return@postDelayed
+            input.requestFocus()
             runCatching { imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
-        }
+        }, 40L)
     }
 
     private fun releaseInputFocus() {
@@ -391,7 +392,10 @@ class ScreeningOverlay(
         }
 
         if (wasAtBottom) {
-            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            scroll.post {
+                val child = scroll.getChildAt(0) ?: return@post
+                scroll.scrollTo(0, (child.height - scroll.height).coerceAtLeast(0))
+            }
         }
     }
 
