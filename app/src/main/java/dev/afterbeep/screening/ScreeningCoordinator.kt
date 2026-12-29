@@ -69,9 +69,11 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     @Volatile private var transcriber: LiveTranscriber? = null
     @Volatile private var syntheticRingtone: Ringtone? = null
     private var partialTimeoutJob: Job? = null
+    @Volatile private var lastChipId: String? = null
+    @Volatile private var lastChipAtMs: Long = 0L
 
     val defaultChips = listOf(
-        QuickReplyChip("who", "Who's calling?", "Could you tell me your name and why you're calling?"),
+        QuickReplyChip("name", "Ask name", "Could you share your name, please?"),
         QuickReplyChip("gate", "Leave at gate", "Please leave it at the security gate. Thank you."),
         QuickReplyChip("callback", "I'll call back", "I can't talk right now, I'll call you back shortly."),
         QuickReplyChip("urgent", "Is it urgent?", "I'm busy at the moment. Is this urgent?"),
@@ -212,6 +214,10 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     }
 
     fun sendQuickReply(chip: QuickReplyChip) {
+        val now = System.currentTimeMillis()
+        if (chip.id == lastChipId && now - lastChipAtMs < 700L) return
+        lastChipId = chip.id
+        lastChipAtMs = now
         stopSyntheticRing()
         commitPendingPartial()
         _state.update {

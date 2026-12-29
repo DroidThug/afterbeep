@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -91,7 +93,12 @@ class ScreeningActivity : ComponentActivity() {
         setTurnScreenOn(true)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { window.setBackgroundBlurRadius(150) }
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            runCatching {
+                val lp = window.attributes
+                lp.blurBehindRadius = 60
+                window.attributes = lp
+            }
         }
         enableEdgeToEdge()
 
@@ -162,10 +169,14 @@ private fun FullScreenScreeningUi(
     }
 
     val hasCallerSpoken = state.transcript.any { it.fromCaller } || state.partialText.isNotBlank()
-    // Luma Veil plays smoothly before the first caller message reveals, then fades gently to subtle ambient
+    // Keep Luma Veil subtly alive whenever listening/speaking; brighter & taller before first caller words
     val veilAlpha by animateFloatAsState(
-        targetValue = if (!hasCallerSpoken) 0.72f else 0.0f,
-        animationSpec = tween(durationMillis = 650),
+        targetValue = when {
+            !hasCallerSpoken -> 0.78f
+            state.phase == ScreeningPhase.SPEAKING -> 0.56f
+            else -> 0.36f
+        },
+        animationSpec = tween(durationMillis = 550),
         label = "lumaVeilAlpha",
     )
 
@@ -184,9 +195,9 @@ private fun FullScreenScreeningUi(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        if (warmTheme) Color(0x553B2318) else Color(0x4D2C2320),
-                        Color(0x7A131419),
-                        Color(0x990B0C10),
+                        if (warmTheme) Color(0x663B2318) else Color(0x6620222A),
+                        Color(0x8A101116),
+                        Color(0xAD0A0B0F),
                     ),
                     center = Offset(780f, 520f),
                     radius = 1200f,
@@ -202,11 +213,11 @@ private fun FullScreenScreeningUi(
                 .imePadding()
                 .padding(horizontal = 20.dp),
         ) {
-            // Top bar: ← minimize | centered caller number + timer
+            // Top bar: pushed below ColorOS dynamic island call pill so controls never overlap
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 18.dp),
+                    .padding(top = 72.dp, bottom = 14.dp),
             ) {
                 Box(
                     Modifier
@@ -268,10 +279,11 @@ private fun FullScreenScreeningUi(
                         ) {
                             Box(
                                 Modifier
-                                    .fillMaxWidth(0.84f)
+                                    .wrapContentWidth()
+                                    .widthIn(max = 290.dp)
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(Color(0x26000000))
-                                    .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(20.dp))
+                                    .background(Color(0x33000000))
+                                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(20.dp))
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
                                 Text(
@@ -289,11 +301,12 @@ private fun FullScreenScreeningUi(
                         ) {
                             Box(
                                 Modifier
-                                    .fillMaxWidth(0.78f)
+                                    .wrapContentWidth()
+                                    .widthIn(max = 290.dp)
                                     .clip(RoundedCornerShape(20.dp))
                                     .background(glassFill)
                                     .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
                                 Text(
                                     text = line.text,
@@ -306,64 +319,54 @@ private fun FullScreenScreeningUi(
                     }
                 }
 
-                // Pre-reveal Luma Veil shimmer card before first caller speech, then live partial/status text
+                // Persistent Luma Veil status card (taller pre-reveal, compact strip while actively listening/speaking)
                 item {
-                    if (veilAlpha > 0.01f) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (state.partialText.isNotBlank()) {
+                            Box(
+                                Modifier
+                                    .wrapContentWidth()
+                                    .widthIn(max = 290.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color(0x26000000))
+                                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = state.partialText + "…",
+                                    fontSize = 17.sp,
+                                    lineHeight = 24.sp,
+                                    color = Color.White.copy(alpha = 0.84f),
+                                )
+                            }
+                        }
                         Box(
                             Modifier
-                                .fillMaxWidth(0.92f)
-                                .height(116.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .border(1.dp, glassBorder, RoundedCornerShape(22.dp))
+                                .fillMaxWidth(if (!hasCallerSpoken) 0.92f else 0.72f)
+                                .height(if (!hasCallerSpoken) 116.dp else 46.dp)
+                                .clip(RoundedCornerShape(if (!hasCallerSpoken) 22.dp else 16.dp))
+                                .border(1.dp, glassBorder, RoundedCornerShape(if (!hasCallerSpoken) 22.dp else 16.dp))
                         ) {
                             LumaVeilBackdrop(
                                 intensity = veilAlpha,
                                 warmTint = warmTheme,
                             )
                             Text(
-                                text = when (state.phase) {
-                                    ScreeningPhase.GREETING -> "Playing greeting…"
-                                    ScreeningPhase.SPEAKING -> "Speaking reply…"
-                                    else -> "Listening for caller…"
+                                text = when {
+                                    state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
+                                    state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
+                                    state.earPeekEnabled -> "Listening in (mic muted)"
+                                    !hasCallerSpoken -> "Listening for caller…"
+                                    else -> "Listening…"
                                 },
-                                fontSize = 14.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.74f * (veilAlpha / 0.72f).coerceIn(0f, 1f)),
+                                color = Color.White.copy(alpha = 0.82f),
                                 modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    .align(if (!hasCallerSpoken) Alignment.BottomStart else Alignment.CenterStart)
+                                    .padding(horizontal = 16.dp, vertical = if (!hasCallerSpoken) 14.dp else 0.dp),
                             )
                         }
-                    } else if (state.partialText.isNotBlank()) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(0.84f)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0x1E000000))
-                                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(20.dp))
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        ) {
-                            Text(
-                                text = state.partialText + "…",
-                                fontSize = 17.sp,
-                                lineHeight = 24.sp,
-                                color = Color.White.copy(alpha = 0.80f),
-                            )
-                        }
-                    } else {
-                        val liveText = when {
-                            state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
-                            state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
-                            state.earPeekEnabled -> "Listening in (mic muted)…"
-                            else -> "Listening…"
-                        }
-                        Text(
-                            text = liveText,
-                            fontSize = 14.sp,
-                            lineHeight = 22.sp,
-                            color = Color.White.copy(alpha = 0.56f),
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
                     }
                 }
             }
@@ -456,66 +459,88 @@ private fun FullScreenScreeningUi(
 
             Spacer(Modifier.height(18.dp))
 
-            // Bottom 3-button call bar: Ear-Peek circle | Red Hang Up pill | Green Answer Live pill
+            // Bottom 3-button call bar with clear micro-labels: Listen in | Hang up | Answer
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
             ) {
                 // Circular Listen-In (Ear-Peek) toggle
-                Box(
-                    Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(if (state.earPeekEnabled) Color.White else Color(0x26FFFFFF))
-                        .border(1.dp, Color(0x24FFFFFF), CircleShape)
-                        .clickable(onClick = onTogglePeek),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (state.earPeekEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                        contentDescription = "Listen In",
-                        tint = if (state.earPeekEnabled) Color(0xFF141519) else Color.White,
-                        modifier = Modifier.size(24.dp),
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(if (state.earPeekEnabled) Color.White else Color(0x26FFFFFF))
+                            .border(1.dp, Color(0x24FFFFFF), CircleShape)
+                            .clickable(onClick = onTogglePeek),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (state.earPeekEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = "Listen in",
+                            tint = if (state.earPeekEnabled) Color(0xFF141519) else Color.White,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        if (state.earPeekEnabled) "Listening" else "Listen in",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.72f),
                     )
                 }
 
                 // Wide Red Hang Up pill
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(56.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(hangupRed)
-                        .clickable(onClick = onHangup),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(
-                        Icons.Rounded.CallEnd,
-                        contentDescription = "Hang up",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp),
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(hangupRed)
+                            .clickable(onClick = onHangup),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.CallEnd,
+                            contentDescription = "Hang up",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text("Hang up", fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
                 }
 
                 // Wide Green Answer Live pill
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(56.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(answerGreen)
-                        .clickable(onClick = onAnswerLive),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(
-                        Icons.Rounded.Call,
-                        contentDescription = "Answer Live",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp),
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(answerGreen)
+                            .clickable(onClick = onAnswerLive),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Call,
+                            contentDescription = "Answer",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text("Answer", fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
                 }
             }
         }
