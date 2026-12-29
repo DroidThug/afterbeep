@@ -101,12 +101,18 @@ class OnePlusQualcommAudioRouter(
             callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_MUTE, 0)
             VC_DOWNLINK_MUTE_ON.forEach(::setAudioParam)
             setAudioParam(DEVICE_RX_MUTE_ON)
+            val useCallScreeningMode = readConfig()?.optBoolean("useCallScreeningMode", true) ?: true
+            if (useCallScreeningMode) callAudio("setMode", MODE_CALL_SCREENING)
         } else {
+            // ColorOS 17 keeps the earpiece silent in MODE_CALL_SCREENING even with RX unmuted;
+            // switch to MODE_IN_CALL while keeping mic muted so Ear-Peek actually plays the caller.
+            callAudio("setMode", MODE_IN_CALL)
             setAudioParam(DEVICE_RX_MUTE_OFF)
             VC_DOWNLINK_MUTE_OFF.forEach(::setAudioParam)
             callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_UNMUTE, 0)
             saved.origVoiceVolume?.let { callAudio("setStreamVolume", STREAM_VOICE_CALL, it, 0) }
         }
+        log("setLocalRxMuted: muted=$muted")
     }
 
     override fun setSyntheticRingMode(enabled: Boolean, saved: SavedAudioState) {

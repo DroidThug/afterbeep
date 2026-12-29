@@ -249,6 +249,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     }
 
     fun answerLive() {
+        android.util.Log.i("Afterbeep", "answerLive: requesting takeover to live call")
         stopSyntheticRing()
         replies.cancelAndFlush()
         transcriber?.stop()
