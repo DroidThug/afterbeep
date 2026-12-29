@@ -292,24 +292,28 @@ public final class Engine {
         int len = Math.max(0, Math.min(dataSize, wav.length - off));
         byte[] pcm;
         int outOff;
+        int leadPadBytes = (rate * 15 / 100) * 4; // 150 ms stereo silence (2 ch * 2 bytes) so HAL wakes up cleanly
         if (ch == 1) {
             // incall_music_uplink on SM8550 kalama requires CHANNEL_OUT_STEREO (0x0003)
             int samples = len / 2;
-            pcm = new byte[samples * 4];
+            pcm = new byte[leadPadBytes + samples * 4];
             for (int i = 0; i < samples; i++) {
                 byte lo = wav[off + 2 * i];
                 byte hi = wav[off + 2 * i + 1];
-                pcm[4 * i] = lo;
-                pcm[4 * i + 1] = hi;
-                pcm[4 * i + 2] = lo;
-                pcm[4 * i + 3] = hi;
+                int d = leadPadBytes + 4 * i;
+                pcm[d] = lo;
+                pcm[d + 1] = hi;
+                pcm[d + 2] = lo;
+                pcm[d + 3] = hi;
             }
             outOff = 0;
             len = pcm.length;
             ch = 2;
         } else {
-            pcm = wav;
-            outOff = off;
+            pcm = new byte[leadPadBytes + len];
+            System.arraycopy(wav, off, pcm, leadPadBytes, len);
+            outOff = 0;
+            len = pcm.length;
         }
         AudioFormat fmt = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
