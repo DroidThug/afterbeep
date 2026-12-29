@@ -19,6 +19,7 @@ class SilenceMonitor(
     private val hangupSilenceMs: Long = 2_500L,
     private val voicemailEndSilenceMs: Long = 5_000L,
     private val speechRmsThreshold: Double = 700.0,
+    private val minSpeechFrames: Int = 3,
 ) {
     enum class Action { NONE, PROMPT_CALLER, AUTO_HANGUP }
 
@@ -28,6 +29,7 @@ class SilenceMonitor(
     private var promptSent = false
     private var hangupSent = false
     private var sawCallerSpeech = false
+    private var consecutiveSpeechFrames = 0
     private var armed = false
 
     /** Start or re-arm the silence clock (e.g., right after the assistant finishes speaking). */
@@ -57,6 +59,7 @@ class SilenceMonitor(
             promptSent = false
             hangupSent = false
             sawCallerSpeech = false
+            consecutiveSpeechFrames = 0
         }
     }
 
@@ -95,13 +98,18 @@ class SilenceMonitor(
 
         synchronized(lock) {
             if (rms >= speechRmsThreshold) {
-                sawCallerSpeech = true
-                lastVoiceAtMs = nowMs
-                // Caller answered our prompt — reset prompt flag so future pauses behave naturally
-                if (promptSent && !liveVoicemailMode) {
-                    promptSent = false
+                consecutiveSpeechFrames++
+                if (consecutiveSpeechFrames >= minSpeechFrames) {
+                    sawCallerSpeech = true
+                    lastVoiceAtMs = nowMs
+                    // Caller answered our prompt — reset prompt flag so future pauses behave naturally
+                    if (promptSent && !liveVoicemailMode) {
+                        promptSent = false
+                    }
+                    return Action.NONE
                 }
-                return Action.NONE
+            } else {
+                consecutiveSpeechFrames = 0
             }
 
             if (!armed || hangupSent || nowMs < pausedUntilMs) {

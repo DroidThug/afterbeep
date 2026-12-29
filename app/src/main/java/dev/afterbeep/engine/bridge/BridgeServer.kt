@@ -204,6 +204,10 @@ class BridgeServer(
                         val unmute = frame.payload.isNotEmpty() && frame.payload[0] != 0.toByte()
                         activeSession.get()?.setLocalRxMuted(!unmute)
                     }
+                    BridgeProtocol.OP_CMD_MIC_MUTE -> {
+                        val muted = frame.payload.isEmpty() || frame.payload[0] != 0.toByte()
+                        activeSession.get()?.setMicMuted(muted)
+                    }
                     BridgeProtocol.OP_CMD_RING_MODE -> {
                         val ringMode = frame.payload.isNotEmpty() && frame.payload[0] != 0.toByte()
                         activeSession.get()?.setSyntheticRingMode(ringMode)

@@ -43,6 +43,7 @@ object BridgeProtocol {
     const val OP_CMD_HANGUP: Byte = 0x16        // end call immediately
     const val OP_PING: Byte = 0x17              // empty
     const val OP_AUTH: Byte = 0x18              // UTF-8 hex token from bridge.json
+    const val OP_CMD_MIC_MUTE: Byte = 0x19      // payload[0]: 1 = mute physical mic, 0 = unmute (chime in)
 
     val EMPTY = ByteArray(0)
 

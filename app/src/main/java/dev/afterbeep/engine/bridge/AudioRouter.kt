@@ -14,6 +14,8 @@ interface AudioRouter {
     fun findTelephonyTxDevice(): AudioDeviceInfo?
     fun enterScreeningMode(silenceLocal: Boolean): SavedAudioState
     fun setLocalRxMuted(muted: Boolean, saved: SavedAudioState)
+    /** Temporarily mute/unmute physical mic during screening (e.g. "Chime in"). */
+    fun setMicMuted(muted: Boolean)
     /**
      * Releases global RX device mute so the app can play a synthetic ringtone on the speaker,
      * while keeping cellular voice-call downlink muted so the caller stays silent.
@@ -39,6 +41,7 @@ class OnePlusQualcommAudioRouter(
 ) : AudioRouter {
 
     private val modeToken = Binder()
+    @Volatile private var micMutedRequested = true
 
     companion object {
         private const val PKG_SHELL = "com.android.shell"
@@ -76,6 +79,7 @@ class OnePlusQualcommAudioRouter(
         val muteMic = cfg?.optBoolean("muteMicInScreening", true) ?: true
         val useCallScreeningMode = cfg?.optBoolean("useCallScreeningMode", true) ?: true
         val targetMode = if (useCallScreeningMode) MODE_CALL_SCREENING else MODE_IN_CALL
+        micMutedRequested = muteMic
         callAudio("setMicrophoneMute", muteMic)
         callAudio("setMode", targetMode)
         log("enterScreeningMode: silenceLocal=$effectiveSilence (arg=$silenceLocal) muteMic=$muteMic targetMode=$targetMode")
@@ -107,15 +111,21 @@ class OnePlusQualcommAudioRouter(
             if (useCallScreeningMode) callAudio("setMode", MODE_CALL_SCREENING)
         } else {
             // ColorOS 17 keeps the earpiece silent in MODE_CALL_SCREENING even with RX unmuted;
-            // switch to MODE_IN_CALL and re-assert mic mute (some OEM HALs clear it on mode change).
+            // switch to MODE_IN_CALL and re-assert requested mic mute (some OEM HALs clear it on mode change).
             callAudio("setMode", MODE_IN_CALL)
-            callAudio("setMicrophoneMute", true)
+            callAudio("setMicrophoneMute", micMutedRequested)
             setAudioParam(DEVICE_RX_MUTE_OFF)
             VC_DOWNLINK_MUTE_OFF.forEach(::setAudioParam)
             callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_UNMUTE, 0)
             saved.origVoiceVolume?.let { callAudio("setStreamVolume", STREAM_VOICE_CALL, it, 0) }
         }
         log("setLocalRxMuted: muted=$muted")
+    }
+
+    override fun setMicMuted(muted: Boolean) {
+        micMutedRequested = muted
+        callAudio("setMicrophoneMute", muted)
+        log("setMicMuted: muted=$muted")
     }
 
     override fun comfortNoiseLsb(): Int =
@@ -148,6 +158,7 @@ class OnePlusQualcommAudioRouter(
             callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_UNMUTE, 0)
             saved?.origVoiceVolume?.let { callAudio("setStreamVolume", STREAM_VOICE_CALL, it, 0) }
             callAudio("setMode", MODE_NORMAL)
+            micMutedRequested = false
             callAudio("setMicrophoneMute", false)
         }.onFailure { log("restoreAfterHangup failed: $it") }
     }

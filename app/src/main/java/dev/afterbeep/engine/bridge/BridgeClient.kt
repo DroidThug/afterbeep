@@ -171,6 +171,11 @@ class BridgeClient(private val dataDir: File) {
         send(BridgeProtocol.OP_CMD_PEEK_RX, payload = byteArrayOf(if (enabled) 1 else 0))
     }
 
+    /** True = mute physical mic (default during screening), false = chime in live without ending screening. */
+    fun setMicMuted(muted: Boolean) {
+        send(BridgeProtocol.OP_CMD_MIC_MUTE, payload = byteArrayOf(if (muted) 1 else 0))
+    }
+
     /** True = allow local speaker ringtone while keeping cellular voice downlink muted. */
     fun setSyntheticRingMode(enabled: Boolean) {
         send(BridgeProtocol.OP_CMD_RING_MODE, payload = byteArrayOf(if (enabled) 1 else 0))

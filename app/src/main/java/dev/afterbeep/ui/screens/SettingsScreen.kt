@@ -139,7 +139,7 @@ fun SettingsScreen(vm: MainViewModel) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Starting needs Wi-Fi and Wireless debugging for a moment. With USB debugging on, it then keeps running off Wi-Fi until the next reboot.",
+                "Starting needs Wi-Fi and Wireless debugging for a moment. With USB debugging on, it then keeps running off Wi-Fi until the next reboot. If screened audio ever goes silent or sounds distorted, toggle Airplane Mode on for 5 s → off to reset the modem audio session.",
                 style = MaterialTheme.typography.bodySmall, color = Ab.Faint,
             )
         }

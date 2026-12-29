@@ -43,6 +43,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -113,6 +115,7 @@ class ScreeningActivity : ComponentActivity() {
                     onSpeak = { coord.speakCustomText(it) },
                     onTyping = { coord.pauseSilenceMonitorForTyping() },
                     onTogglePeek = { coord.toggleEarPeek() },
+                    onToggleChimeIn = { coord.toggleChimeIn() },
                     onAnswerLive = { coord.answerLive() },
                     onHangup = { coord.hangup() },
                     onTapCanvas = { coord.stopSyntheticRing() },
@@ -142,6 +145,7 @@ private fun FullScreenScreeningUi(
     onSpeak: (String) -> Unit,
     onTyping: () -> Unit,
     onTogglePeek: () -> Unit,
+    onToggleChimeIn: () -> Unit,
     onAnswerLive: () -> Unit,
     onHangup: () -> Unit,
     onTapCanvas: () -> Unit,
@@ -349,6 +353,7 @@ private fun FullScreenScreeningUi(
                                 text = when {
                                     state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
                                     state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
+                                    state.chimeInEnabled -> "Mic live — speaking to caller"
                                     state.earPeekEnabled -> "Listening in (mic muted)"
                                     !hasCallerSpoken -> "Listening for caller…"
                                     else -> "Listening…"
@@ -485,6 +490,32 @@ private fun FullScreenScreeningUi(
                     Spacer(Modifier.height(5.dp))
                     Text(
                         if (state.earPeekEnabled) "Listening" else "Listen in",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.72f),
+                    )
+                }
+
+                // Circular Chime-in (temporary mic unmute) toggle
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(if (state.chimeInEnabled) Color(0xFFFF8A4C) else Color(0x26FFFFFF))
+                            .border(1.dp, Color(0x24FFFFFF), CircleShape)
+                            .clickable(onClick = onToggleChimeIn),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (state.chimeInEnabled) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                            contentDescription = "Chime in",
+                            tint = if (state.chimeInEnabled) Color(0xFF141519) else Color.White,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        if (state.chimeInEnabled) "Mic live" else "Chime in",
                         fontSize = 11.sp,
                         color = Color.White.copy(alpha = 0.72f),
                     )

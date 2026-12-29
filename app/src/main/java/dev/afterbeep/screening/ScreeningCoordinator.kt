@@ -4,6 +4,10 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.data.AppSettings
 import dev.afterbeep.data.Voicemail
@@ -47,6 +51,7 @@ data class ScreeningUiState(
     val transcript: List<TranscriptLine> = emptyList(),
     val partialText: String = "",
     val earPeekEnabled: Boolean = false,
+    val chimeInEnabled: Boolean = false,
     val syntheticRinging: Boolean = false,
     val liveVoicemailMode: Boolean = false,
 ) {
@@ -81,6 +86,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val recorderRef = AtomicReference<StereoWaveRecorder?>(null)
     @Volatile private var transcriber: LiveTranscriber? = null
     @Volatile private var syntheticRingtone: Ringtone? = null
+    @Volatile private var syntheticVibrator: Vibrator? = null
     @Volatile private var isManualSession = false
     private var partialTimeoutJob: Job? = null
     @Volatile private var lastChipId: String? = null
@@ -315,6 +321,15 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         ScreeningService.updateNotification(app)
     }
 
+    /** Temporarily unmute/mute the physical mic without ending screening ("Chime in"). */
+    fun toggleChimeIn() {
+        val next = !_state.value.chimeInEnabled
+        stopSyntheticRing()
+        bridge.setMicMuted(!next)
+        _state.update { it.copy(chimeInEnabled = next) }
+        ScreeningService.updateNotification(app)
+    }
+
     private fun commitPendingPartial() {
         partialTimeoutJob?.cancel()
         partialTimeoutJob = null
@@ -508,6 +523,17 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 rt.isLooping = true
                 rt.play()
                 syntheticRingtone = rt
+                runCatching {
+                    val vib = app.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                    if (vib != null && vib.hasVibrator()) {
+                        val pattern = longArrayOf(0, 600, 900)
+                        val attrs = VibrationAttributes.Builder()
+                            .setUsage(VibrationAttributes.USAGE_RINGTONE)
+                            .build()
+                        vib.vibrate(VibrationEffect.createWaveform(pattern, 0), attrs)
+                        syntheticVibrator = vib
+                    }
+                }
                 _state.update { it.copy(syntheticRinging = true) }
             }
             android.util.Log.i("Afterbeep", "startSyntheticRing: success=${result.isSuccess} err=${result.exceptionOrNull()?.message}")
@@ -519,9 +545,11 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     fun stopSyntheticRing() {
         synchronized(ringLock) {
-            if (!_state.value.syntheticRinging && syntheticRingtone == null) return
+            if (!_state.value.syntheticRinging && syntheticRingtone == null && syntheticVibrator == null) return
             runCatching { syntheticRingtone?.stop() }
+            runCatching { syntheticVibrator?.cancel() }
             syntheticRingtone = null
+            syntheticVibrator = null
             bridge.setSyntheticRingMode(false)
             _state.update { it.copy(syntheticRinging = false) }
         }

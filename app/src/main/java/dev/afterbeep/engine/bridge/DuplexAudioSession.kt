@@ -111,6 +111,10 @@ class DuplexAudioSession(
         savedAudio?.let { router.setLocalRxMuted(muted, it) }
     }
 
+    fun setMicMuted(muted: Boolean) {
+        router.setMicMuted(muted)
+    }
+
     fun setSyntheticRingMode(enabled: Boolean) {
         savedAudio?.let { router.setSyntheticRingMode(enabled, it) }
     }
