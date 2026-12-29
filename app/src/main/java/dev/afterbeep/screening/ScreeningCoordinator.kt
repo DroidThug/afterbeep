@@ -11,7 +11,9 @@ import dev.afterbeep.engine.routing.CallRouter
 import dev.afterbeep.ui.ScreeningActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +68,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val ringLock = Any()
     @Volatile private var transcriber: LiveTranscriber? = null
     @Volatile private var syntheticRingtone: Ringtone? = null
+    private var partialTimeoutJob: Job? = null
 
     val defaultChips = listOf(
         QuickReplyChip("who", "Who's calling?", "Could you tell me your name and why you're calling?"),
@@ -139,8 +142,18 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         transcriber?.stop()
         val tr = LiveTranscriber(
             ctx = app,
-            onPartial = { partial -> _state.update { it.copy(partialText = partial) } },
+            onPartial = { partial ->
+                partialTimeoutJob?.cancel()
+                _state.update { it.copy(partialText = partial) }
+                if (partial.isNotBlank()) {
+                    partialTimeoutJob = scope.launch {
+                        delay(4_000)
+                        commitPendingPartial()
+                    }
+                }
+            },
             onFinal = { text ->
+                partialTimeoutJob?.cancel()
                 _state.update {
                     it.copy(
                         transcript = it.transcript + TranscriptLine(fromCaller = true, text = text),
@@ -183,8 +196,24 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         ScreeningService.updateNotification(app)
     }
 
+    private fun commitPendingPartial() {
+        partialTimeoutJob?.cancel()
+        partialTimeoutJob = null
+        val pending = _state.value.partialText.trim()
+        if (pending.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    transcript = it.transcript + TranscriptLine(fromCaller = true, text = pending),
+                    partialText = "",
+                )
+            }
+            ScreeningService.updateNotification(app)
+        }
+    }
+
     fun sendQuickReply(chip: QuickReplyChip) {
         stopSyntheticRing()
+        commitPendingPartial()
         _state.update {
             it.copy(
                 phase = ScreeningPhase.SPEAKING,
@@ -207,6 +236,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         stopSyntheticRing()
+        commitPendingPartial()
         _state.update {
             it.copy(
                 phase = ScreeningPhase.SPEAKING,

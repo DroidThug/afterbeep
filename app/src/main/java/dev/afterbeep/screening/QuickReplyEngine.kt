@@ -348,30 +348,85 @@ class QuickReplyEngine(
             mono[i] = (sum / srcCh).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
 
-        if (srcRate == BridgeProtocol.SAMPLE_RATE) {
-            val out = ByteArray(frames * 2)
-            for (i in 0 until frames) {
-                val s = mono[i].toInt()
-                out[2 * i] = (s and 0xff).toByte()
-                out[2 * i + 1] = ((s ushr 8) and 0xff).toByte()
-            }
-            return out
+        val filtered = if (srcRate > BridgeProtocol.SAMPLE_RATE) {
+            lowPassHann(mono, srcRate, cutoffHz = 7400.0)
+        } else {
+            mono
         }
 
-        val outLen = ((frames.toLong() * BridgeProtocol.SAMPLE_RATE) / srcRate).toInt().coerceAtLeast(1)
-        val out = ByteArray(outLen * 2)
-        val ratio = srcRate.toDouble() / BridgeProtocol.SAMPLE_RATE.toDouble()
-        for (i in 0 until outLen) {
-            val pos = i * ratio
-            val idx = pos.toInt()
-            val frac = pos - idx
-            val s0 = mono[min(idx, mono.lastIndex)].toDouble()
-            val s1 = mono[min(idx + 1, mono.lastIndex)].toDouble()
-            val sample = (s0 + (s1 - s0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            out[2 * i] = (sample and 0xff).toByte()
-            out[2 * i + 1] = ((sample ushr 8) and 0xff).toByte()
+        val resampled = if (srcRate == BridgeProtocol.SAMPLE_RATE) {
+            filtered
+        } else {
+            val outLen = ((filtered.size.toLong() * BridgeProtocol.SAMPLE_RATE) / srcRate).toInt().coerceAtLeast(1)
+            val arr = ShortArray(outLen)
+            val ratio = srcRate.toDouble() / BridgeProtocol.SAMPLE_RATE.toDouble()
+            for (i in 0 until outLen) {
+                val pos = i * ratio
+                val idx = pos.toInt()
+                val frac = pos - idx
+                val s0 = filtered[min(idx, filtered.lastIndex)].toDouble()
+                val s1 = filtered[min(idx + 1, filtered.lastIndex)].toDouble()
+                arr[i] = (s0 + (s1 - s0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+            arr
+        }
+
+        val normalized = normalizeRms(resampled)
+        val out = ByteArray(normalized.size * 2)
+        for (i in normalized.indices) {
+            val s = normalized[i].toInt()
+            out[2 * i] = (s and 0xff).toByte()
+            out[2 * i + 1] = ((s ushr 8) and 0xff).toByte()
         }
         return out
+    }
+
+    /** Windowed-sinc low-pass FIR filter to prevent aliasing when downsampling 22.05/24/48 kHz TTS to 16 kHz. */
+    private fun lowPassHann(samples: ShortArray, sampleRate: Int, cutoffHz: Double): ShortArray {
+        val halfTaps = 8
+        val fc = cutoffHz / sampleRate.toDouble()
+        val taps = DoubleArray(halfTaps * 2 + 1)
+        var sum = 0.0
+        for (n in -halfTaps..halfTaps) {
+            val sinc = if (n == 0) 2.0 * fc else kotlin.math.sin(2.0 * Math.PI * fc * n) / (Math.PI * n)
+            val w = 0.5 * (1.0 + kotlin.math.cos(Math.PI * n / halfTaps))
+            val v = sinc * w
+            taps[n + halfTaps] = v
+            sum += v
+        }
+        for (i in taps.indices) taps[i] /= sum
+        val out = ShortArray(samples.size)
+        for (i in samples.indices) {
+            var acc = 0.0
+            for (k in -halfTaps..halfTaps) {
+                val idx = (i + k).coerceIn(0, samples.lastIndex)
+                acc += samples[idx].toDouble() * taps[k + halfTaps]
+            }
+            out[i] = acc.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        return out
+    }
+
+    /** Gentle RMS normalization toward -14 dBFS with peak cap at -1 dBFS (matches greeting.wav loudness). */
+    private fun normalizeRms(samples: ShortArray): ShortArray {
+        if (samples.isEmpty()) return samples
+        var sumSq = 0.0
+        var peak = 1
+        for (s in samples) {
+            val v = s.toInt()
+            sumSq += v.toDouble() * v.toDouble()
+            val a = kotlin.math.abs(v)
+            if (a > peak) peak = a
+        }
+        val rms = kotlin.math.sqrt(sumSq / samples.size)
+        if (rms < 200.0) return samples // leave near-silence alone
+        val targetRms = 6500.0 // ~-14 dBFS
+        val maxPeak = 29200.0  // ~-1 dBFS
+        val gain = min(targetRms / rms, maxPeak / peak.toDouble()).coerceIn(0.8, 3.0)
+        if (kotlin.math.abs(gain - 1.0) < 0.05) return samples
+        return ShortArray(samples.size) { i ->
+            (samples[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
     }
 
     private fun le16(b: ByteArray, o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)

@@ -89,8 +89,9 @@ class ScreeningActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { window.setBackgroundBlurRadius(110) }
+            runCatching { window.setBackgroundBlurRadius(150) }
         }
         enableEdgeToEdge()
 
