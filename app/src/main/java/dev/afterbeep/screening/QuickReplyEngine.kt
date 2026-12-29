@@ -39,6 +39,8 @@ class QuickReplyEngine(
     private val bridge: BridgeClient,
     private val leadPadMsProvider: () -> Int = { 100 },
     private val comfortNoiseLsbProvider: () -> Int = { 4 },
+    private val onUplink16k: ((ByteArray) -> Unit)? = null,
+    private val onUplinkFlush: (() -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -156,6 +158,7 @@ class QuickReplyEngine(
         pendingSynth.values.forEach { it.complete(false) }
         pendingSynth.clear()
         runCatching { tts?.stop() }
+        onUplinkFlush?.invoke()
         return bridge.flushUplinkBargeIn()
     }
 
@@ -283,7 +286,12 @@ class QuickReplyEngine(
         try {
             while (off < pcm48k.size && ctx.isActive) {
                 val end = min(off + frame, pcm48k.size)
-                bridge.sendUplinkPcm(pcm48k.copyOfRange(off, end), epoch)
+                val chunk = pcm48k.copyOfRange(off, end)
+                bridge.sendUplinkPcm(chunk, epoch)
+                onUplink16k?.let { cb ->
+                    val down = StereoWaveRecorder.downsample48kTo16k(chunk)
+                    if (down.isNotEmpty()) cb(down)
+                }
                 off = end
                 frameIdx++
                 // Pace strictly to wall clock (20 ms per frame, 80 ms initial prefill to absorb TCP jitter)

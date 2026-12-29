@@ -6,6 +6,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.data.AppSettings
+import dev.afterbeep.data.Voicemail
 import dev.afterbeep.engine.bridge.BridgeEvent
 import dev.afterbeep.engine.routing.CallRouter
 import dev.afterbeep.ui.ScreeningActivity
@@ -46,6 +47,7 @@ data class ScreeningUiState(
     val partialText: String = "",
     val earPeekEnabled: Boolean = false,
     val syntheticRinging: Boolean = false,
+    val liveVoicemailMode: Boolean = false,
 ) {
     val displayName: String get() = callerName ?: callerNumber.ifBlank { "Unknown caller" }
 }
@@ -63,6 +65,8 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         bridge = bridge,
         leadPadMsProvider = { repo.settings.state.value.ttsLeadPadMs },
         comfortNoiseLsbProvider = { repo.settings.state.value.comfortNoiseLsb },
+        onUplink16k = { pcm16k -> recorder?.pushUplink16k(pcm16k) },
+        onUplinkFlush = { recorder?.clearUplink() },
     )
     private val repliesDir: File get() = File(repo.dataDir, "replies").also { it.mkdirs() }
     private val screeningOpenerWav: File get() = File(repo.dataDir, "screening_opener.wav")
@@ -71,6 +75,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
 
     private val ringLock = Any()
+    @Volatile private var recorder: StereoWaveRecorder? = null
     @Volatile private var transcriber: LiveTranscriber? = null
     @Volatile private var syntheticRingtone: Ringtone? = null
     @Volatile private var isManualSession = false
@@ -109,6 +114,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     val defaultChips = listOf(
         QuickReplyChip("name", "Ask name", "Could you share your name, please?"),
+        QuickReplyChip("voicemail", "Take a message", "I can't pick up right now—please leave a message and I'll get back to you."),
         QuickReplyChip("gate", "Leave at gate", "Please leave it at the security gate. Thank you."),
         QuickReplyChip("callback", "I'll call back", "I can't talk right now, I'll call you back shortly."),
         QuickReplyChip("urgent", "Is it urgent?", "I'm busy at the moment. Is this urgent?"),
@@ -127,6 +133,8 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         }
         scope.launch {
             bridge.downlinkPcm.collect { pcm ->
+                // Always clock StereoWaveRecorder continuously (even while assistant is speaking)
+                recorder?.onDownlink16k(pcm)
                 // Gate echo/sidetone until both PCM streaming finishes AND OP_UPLINK_DRAINED confirms HAL drain
                 if (!isEchoGateClosed()) {
                     transcriber?.feedPcm(pcm)
@@ -140,6 +148,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             is BridgeEvent.CallRinging -> onCallRinging(ev.number, ev.manualOffer)
             is BridgeEvent.CallAnswered -> onCallAnswered()
             is BridgeEvent.DownlinkPcm -> {
+                recorder?.onDownlink16k(ev.pcm)
                 if (!isEchoGateClosed()) transcriber?.feedPcm(ev.pcm)
             }
             is BridgeEvent.UplinkDrained -> {
@@ -183,7 +192,14 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     }
 
     private fun onCallAnswered() {
+        val cur = _state.value
         _state.update { it.copy(phase = ScreeningPhase.GREETING) }
+        recorder?.discard()
+        recorder = StereoWaveRecorder(
+            inboxDir = repo.inboxDir,
+            callerNumber = cur.callerNumber,
+            startedAtMs = if (cur.startedAtMs > 0L) cur.startedAtMs else System.currentTimeMillis(),
+        )
         transcriber?.stop()
         val tr = LiveTranscriber(
             ctx = app,
@@ -273,9 +289,11 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         stopSyntheticRing()
         clearDrainWait()
         commitPendingPartial()
+        val isVoicemailChip = chip.id == "voicemail"
         _state.update {
             it.copy(
                 phase = ScreeningPhase.SPEAKING,
+                liveVoicemailMode = it.liveVoicemailMode || isVoicemailChip,
                 transcript = it.transcript + TranscriptLine(fromCaller = false, text = chip.spokenText),
             )
         }
@@ -316,35 +334,58 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     fun answerLive() {
         android.util.Log.i("Afterbeep", "answerLive: requesting takeover to live call")
-        stopSyntheticRing()
-        clearDrainWait()
-        replies.cancelAndFlush()
-        transcriber?.stop()
-        transcriber = null
+        finalizeSession(isTakeover = true)
         bridge.takeoverLiveCall()
         _state.value = ScreeningUiState()
         ScreeningService.stop(app)
     }
 
     fun hangup() {
-        stopSyntheticRing()
-        clearDrainWait()
-        replies.cancelAndFlush()
-        transcriber?.stop()
-        transcriber = null
+        finalizeSession(isTakeover = false)
         bridge.hangup()
         _state.value = ScreeningUiState()
         ScreeningService.stop(app)
     }
 
     private fun onCallEnded() {
+        finalizeSession(isTakeover = false)
+        _state.value = ScreeningUiState()
+        ScreeningService.stop(app)
+    }
+
+    private fun finalizeSession(isTakeover: Boolean) {
         stopSyntheticRing()
         clearDrainWait()
+        commitPendingPartial()
         replies.cancelAndFlush()
         transcriber?.stop()
         transcriber = null
-        _state.value = ScreeningUiState()
-        ScreeningService.stop(app)
+
+        val rec = recorder
+        recorder = null
+        if (rec == null) return
+
+        val snap = _state.value
+        val hasCallerLine = snap.transcript.any { it.fromCaller }
+        val shouldSave = if (isTakeover) {
+            rec.durationMs >= 2_000L && (hasCallerLine || rec.hasCallerSpeech)
+        } else {
+            rec.durationMs >= 2_000L && (hasCallerLine || rec.hasCallerSpeech || snap.liveVoicemailMode)
+        }
+
+        if (shouldSave) {
+            val source = if (snap.liveVoicemailMode) Voicemail.SOURCE_LIVE_VOICEMAIL else Voicemail.SOURCE_SCREENED
+            val saved = rec.finish(source = source, transcript = snap.transcript)
+            if (saved) {
+                scope.launch { repo.refresh() }
+            }
+        } else {
+            android.util.Log.i(
+                "Afterbeep",
+                "finalizeSession: discarded (takeover=$isTakeover durMs=${rec.durationMs} callerLine=$hasCallerLine speech=${rec.hasCallerSpeech})"
+            )
+            rec.discard()
+        }
     }
 
     private fun startSyntheticRing() {

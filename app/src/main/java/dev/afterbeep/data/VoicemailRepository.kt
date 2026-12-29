@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.ContactsContract
+import dev.afterbeep.screening.TranscriptLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,8 +25,16 @@ data class Voicemail(
     val file: File,
     val unread: Boolean,
     val archived: Boolean,
+    val source: String = SOURCE_VOICEMAIL,
+    val transcript: List<TranscriptLine> = emptyList(),
 ) {
     val displayName: String get() = name ?: number.ifBlank { "Unknown caller" }
+
+    companion object {
+        const val SOURCE_VOICEMAIL = "voicemail"
+        const val SOURCE_SCREENED = "screened"
+        const val SOURCE_LIVE_VOICEMAIL = "live_voicemail"
+    }
 }
 
 /**
@@ -58,6 +67,27 @@ class VoicemailRepository(private val ctx: Context) {
         val o = JSONObject(f.readText())
         val id = o.getString("id")
         val number = o.optString("number")
+        val source = o.optString("source", Voicemail.SOURCE_VOICEMAIL).ifBlank { Voicemail.SOURCE_VOICEMAIL }
+        val trArr = o.optJSONArray("transcript")
+        val transcript = if (trArr != null) {
+            buildList(trArr.length()) {
+                for (i in 0 until trArr.length()) {
+                    val item = trArr.optJSONObject(i) ?: continue
+                    val text = item.optString("text")
+                    if (text.isNotBlank()) {
+                        add(
+                            TranscriptLine(
+                                fromCaller = item.optBoolean("fromCaller", true),
+                                text = text,
+                                timestampMs = item.optLong("timestampMs", 0L),
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            emptyList()
+        }
         return Voicemail(
             id = id,
             number = number,
@@ -67,6 +97,8 @@ class VoicemailRepository(private val ctx: Context) {
             file = File(inboxDir, o.optString("file", "$id.wav")),
             unread = !statePrefs.getBoolean("read:$id", false),
             archived = statePrefs.getBoolean("archived:$id", false),
+            source = source,
+            transcript = transcript,
         )
     }
 
@@ -134,25 +166,37 @@ class VoicemailRepository(private val ctx: Context) {
 
     fun forgetWaveform(file: File) { waveCache.remove(file.path) }
 
-    /** ~[bars] normalized RMS buckets for drawing a waveform. */
+    /** ~[bars] normalized RMS buckets for drawing a waveform (supports mono and stereo PCM16 WAV). */
     suspend fun waveform(file: File, bars: Int = 56): FloatArray = withContext(Dispatchers.IO) {
         waveCache[file.path]?.let { return@withContext it }
         val out = FloatArray(bars)
         runCatching {
             RandomAccessFile(file, "r").use { raf ->
+                if (raf.length() <= 44) return@use
+                val hdr = ByteArray(44)
+                raf.readFully(hdr)
+                val channels = (((hdr[22].toInt() and 0xff) or ((hdr[23].toInt() and 0xff) shl 8))).coerceIn(1, 2)
+                val frameBytes = channels * 2
                 val dataLen = (raf.length() - 44).coerceAtLeast(0)
-                val samples = (dataLen / 2).toInt()
-                if (samples == 0) return@use
-                val bytes = ByteArray(dataLen.toInt())
+                val frames = (dataLen / frameBytes).toInt()
+                if (frames == 0) return@use
+                val bytes = ByteArray(frames * frameBytes)
                 raf.seek(44); raf.readFully(bytes)
-                val per = (samples / bars).coerceAtLeast(1)
+                val per = (frames / bars).coerceAtLeast(1)
                 var max = 1e-6f
                 for (b in 0 until bars) {
                     var sum = 0.0
                     val start = b * per
-                    val end = minOf(samples, start + per)
+                    val end = minOf(frames, start + per)
                     for (i in start until end) {
-                        val s = ((bytes[2 * i].toInt() and 0xff) or (bytes[2 * i + 1].toInt() shl 8)).toShort() / 32768.0
+                        val base = i * frameBytes
+                        val l = ((bytes[base].toInt() and 0xff) or (bytes[base + 1].toInt() shl 8)).toShort() / 32768.0
+                        val s = if (channels == 2) {
+                            val r = ((bytes[base + 2].toInt() and 0xff) or (bytes[base + 3].toInt() shl 8)).toShort() / 32768.0
+                            (l + r) * 0.5
+                        } else {
+                            l
+                        }
                         sum += s * s
                     }
                     out[b] = sqrt(sum / (end - start).coerceAtLeast(1)).toFloat()

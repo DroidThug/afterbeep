@@ -184,6 +184,12 @@ private fun MessageCard(
     onCall: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit, onToggleRead: () -> Unit,
 ) {
     val mine = playback.key == m.id
+    var showTranscript by rememberSaveable(m.id) { mutableStateOf(false) }
+    val (badgeLabel, badgeColor) = when (m.source) {
+        Voicemail.SOURCE_LIVE_VOICEMAIL -> "Live VM" to Ab.Coral
+        Voicemail.SOURCE_SCREENED -> "Screened" to Ab.Mint
+        else -> "Voicemail" to Ab.Muted
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -204,10 +210,20 @@ private fun MessageCard(
                     color = Ab.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    "${relative(m.receivedAt)} · ${formatDuration(m.durationMs)}",
-                    style = MaterialTheme.typography.bodySmall, color = Ab.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "${relative(m.receivedAt)} · ${formatDuration(m.durationMs)}",
+                        style = MaterialTheme.typography.bodySmall, color = Ab.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(badgeColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(badgeLabel, style = MaterialTheme.typography.labelSmall, color = badgeColor, maxLines = 1)
+                    }
+                }
             }
             if (m.unread) Box(Modifier.size(10.dp).clip(CircleShape).background(Ab.Beep))
             else if (!expanded && wave != null) Waveform(wave.sliceArray(0 until minOf(14, wave.size)), 0f, Modifier.width(52.dp), height = 22.dp)
@@ -250,6 +266,55 @@ private fun MessageCard(
                         style = MaterialTheme.typography.labelMedium, color = Ab.Muted,
                         modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onToggleRead).padding(horizontal = 8.dp, vertical = 4.dp),
                     )
+                }
+                if (m.transcript.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Ab.Surface3.copy(alpha = 0.55f))
+                            .clickable { showTranscript = !showTranscript }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Transcript (${m.transcript.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Ab.Text,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (showTranscript) "Hide" else "Show",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Ab.Muted,
+                        )
+                    }
+                    AnimatedVisibility(showTranscript) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, start = 4.dp, end = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            m.transcript.forEach { line ->
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Text(
+                                        if (line.fromCaller) "Caller" else "You",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (line.fromCaller) Ab.Orange else Ab.Mint,
+                                        modifier = Modifier.width(46.dp).padding(top = 2.dp),
+                                    )
+                                    Text(
+                                        line.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Ab.Text.copy(alpha = 0.9f),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
