@@ -171,7 +171,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 if (awaitingDrainEpoch != null && ev.epoch >= (awaitingDrainEpoch ?: 0)) {
                     clearDrainWait()
                     _state.update { if (it.active && (it.phase == ScreeningPhase.GREETING || it.phase == ScreeningPhase.SPEAKING)) it.copy(phase = ScreeningPhase.LISTENING) else it }
-                    if (_state.value.active) silenceMonitor.arm()
+                    if (_state.value.active && !_state.value.chimeInEnabled) silenceMonitor.arm()
                 }
             }
             is BridgeEvent.CallEnded -> onCallEnded()
@@ -326,6 +326,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         val next = !_state.value.chimeInEnabled
         stopSyntheticRing()
         bridge.setMicMuted(!next)
+        if (next) silenceMonitor.disarm() else silenceMonitor.arm()
         _state.update { it.copy(chimeInEnabled = next) }
         ScreeningService.updateNotification(app)
     }
@@ -407,7 +408,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     }
 
     private fun handleSilenceAction(action: SilenceMonitor.Action) {
-        if (!_state.value.active) return
+        if (!_state.value.active || _state.value.chimeInEnabled) return
         when (action) {
             SilenceMonitor.Action.NONE -> Unit
             SilenceMonitor.Action.PROMPT_CALLER -> {
@@ -423,7 +424,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 replies.speakText(prompt) {
                     markSpeechDone {
                         _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
-                        if (_state.value.active) silenceMonitor.arm(afterPrompt = true)
+                        if (_state.value.active && !_state.value.chimeInEnabled) silenceMonitor.arm(afterPrompt = true)
                     }
                 }
             }
