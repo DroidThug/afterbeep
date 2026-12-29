@@ -270,18 +270,18 @@ class QuickReplyEngine(
         runCatching { oldTts?.stop(); oldTts?.shutdown() }
     }
 
-    private suspend fun streamPcmPaced(pcm16k: ByteArray, epoch: Int) {
-        val frame = BridgeProtocol.FRAME_BYTES_20MS
+    private suspend fun streamPcmPaced(pcm48k: ByteArray, epoch: Int) {
+        val frame = BridgeProtocol.UPLINK_FRAME_BYTES_20MS
         val ctx = currentCoroutineContext()
         var off = 0
         val startNs = System.nanoTime()
         var frameIdx = 0L
         streaming.set(true)
-        Log.i(TAG, "streamPcmPaced start bytes=${pcm16k.size} epoch=$epoch")
+        Log.i(TAG, "streamPcmPaced start bytes=${pcm48k.size} sr=${BridgeProtocol.UPLINK_SAMPLE_RATE} epoch=$epoch")
         try {
-            while (off < pcm16k.size && ctx.isActive) {
-                val end = min(off + frame, pcm16k.size)
-                bridge.sendUplinkPcm(pcm16k.copyOfRange(off, end), epoch)
+            while (off < pcm48k.size && ctx.isActive) {
+                val end = min(off + frame, pcm48k.size)
+                bridge.sendUplinkPcm(pcm48k.copyOfRange(off, end), epoch)
                 off = end
                 frameIdx++
                 // Pace strictly to wall clock (20 ms per frame, 40 ms initial prefill)
@@ -291,7 +291,7 @@ class QuickReplyEngine(
             }
         } finally {
             streaming.set(false)
-            Log.i(TAG, "streamPcmPaced done sent=$off/${pcm16k.size} frames=$frameIdx epoch=$epoch")
+            Log.i(TAG, "streamPcmPaced done sent=$off/${pcm48k.size} frames=$frameIdx epoch=$epoch")
         }
     }
 
@@ -309,19 +309,17 @@ class QuickReplyEngine(
         val safeEnd = if (dataOff >= 0) min(safeOff + dataLen, wav.size) else wav.size
         if (safeEnd <= safeOff) return ByteArray(0)
         val raw = wav.copyOfRange(safeOff, safeEnd)
-        return normalizeTo16kMono(raw, srcRate, srcCh, audioFormat, bitsPerSample)
+        return normalizeToUplink48kMono(raw, srcRate, srcCh, audioFormat, bitsPerSample)
     }
 
-    private fun normalizeTo16kMono(
+    private fun normalizeToUplink48kMono(
         pcmBytes: ByteArray,
         srcRate: Int,
         srcCh: Int,
         audioFormat: Int = 1,
         bitsPerSample: Int = 16,
     ): ByteArray {
-        if (srcRate == BridgeProtocol.SAMPLE_RATE && srcCh == 1 && audioFormat == 1 && bitsPerSample == 16) {
-            return pcmBytes
-        }
+        val targetRate = BridgeProtocol.UPLINK_SAMPLE_RATE
         val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
         val frames = (pcmBytes.size / bytesPerSample) / srcCh
         if (frames <= 0) return ByteArray(0)
@@ -348,18 +346,18 @@ class QuickReplyEngine(
             mono[i] = (sum / srcCh).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
 
-        val filtered = if (srcRate > BridgeProtocol.SAMPLE_RATE) {
-            lowPassHann(mono, srcRate, cutoffHz = 7400.0)
+        val filtered = if (srcRate > targetRate) {
+            lowPassHann(mono, srcRate, cutoffHz = targetRate * 0.45)
         } else {
             mono
         }
 
-        val resampled = if (srcRate == BridgeProtocol.SAMPLE_RATE) {
+        val resampled = if (srcRate == targetRate) {
             filtered
         } else {
-            val outLen = ((filtered.size.toLong() * BridgeProtocol.SAMPLE_RATE) / srcRate).toInt().coerceAtLeast(1)
+            val outLen = ((filtered.size.toLong() * targetRate) / srcRate).toInt().coerceAtLeast(1)
             val arr = ShortArray(outLen)
-            val ratio = srcRate.toDouble() / BridgeProtocol.SAMPLE_RATE.toDouble()
+            val ratio = srcRate.toDouble() / targetRate.toDouble()
             for (i in 0 until outLen) {
                 val pos = i * ratio
                 val idx = pos.toInt()
@@ -371,17 +369,88 @@ class QuickReplyEngine(
             arr
         }
 
-        val normalized = normalizeRms(resampled)
-        val out = ByteArray(normalized.size * 2)
-        for (i in normalized.indices) {
-            val s = normalized[i].toInt()
+        val mastered = masterVoiceForTelephony(resampled, targetRate)
+        val out = ByteArray(mastered.size * 2)
+        for (i in mastered.indices) {
+            val s = mastered[i].toInt()
             out[2 * i] = (s and 0xff).toByte()
             out[2 * i + 1] = ((s ushr 8) and 0xff).toByte()
         }
         return out
     }
 
-    /** Windowed-sinc low-pass FIR filter to prevent aliasing when downsampling 22.05/24/48 kHz TTS to 16 kHz. */
+    /**
+     * Broadcast/telephony voice mastering chain for AMR-WB / EVS vocoders:
+     *  1) 110 Hz high-pass filter (removes sub-bass rumble that wastes bits & triggers AGC pumping)
+     *  2) Gentle +2.2 dB peaking EQ at 3 kHz (Q=1.1) for consonant clarity
+     *  3) Light RMS normalization toward -14 dBFS with soft-knee limiting at -1.5 dBFS
+     */
+    private fun masterVoiceForTelephony(samples: ShortArray, sampleRate: Int): ShortArray {
+        if (samples.isEmpty()) return samples
+
+        // 1) 1st-order 110 Hz high-pass
+        val hpRc = 1.0 / (2.0 * Math.PI * 110.0)
+        val dt = 1.0 / sampleRate.toDouble()
+        val hpAlpha = hpRc / (hpRc + dt)
+        var prevX = 0.0
+        var prevY = 0.0
+
+        // 2) Audio EQ Cookbook peaking bell: f0=3000 Hz, Q=1.1, gain=+2.2 dB
+        val w0 = 2.0 * Math.PI * 3000.0 / sampleRate.toDouble()
+        val aLin = Math.pow(10.0, 2.2 / 40.0)
+        val alphaEq = kotlin.math.sin(w0) / (2.0 * 1.1)
+        val cosW0 = kotlin.math.cos(w0)
+        val a0 = 1.0 + alphaEq / aLin
+        val b0 = (1.0 + alphaEq * aLin) / a0
+        val b1 = (-2.0 * cosW0) / a0
+        val b2 = (1.0 - alphaEq * aLin) / a0
+        val a1 = (-2.0 * cosW0) / a0
+        val a2 = (1.0 - alphaEq / aLin) / a0
+        var x1 = 0.0
+        var x2 = 0.0
+        var y1 = 0.0
+        var y2 = 0.0
+
+        val proc = DoubleArray(samples.size)
+        var sumSq = 0.0
+        for (i in samples.indices) {
+            val x = samples[i].toDouble()
+            val hp = hpAlpha * (prevY + x - prevX)
+            prevX = x
+            prevY = hp
+
+            val eq = b0 * hp + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = hp
+            y2 = y1
+            y1 = eq
+
+            proc[i] = eq
+            sumSq += eq * eq
+        }
+
+        // 3) RMS normalize toward -14 dBFS with soft-knee tanh ceiling at ~-1.5 dBFS
+        val rms = kotlin.math.sqrt(sumSq / proc.size)
+        val targetRms = 6500.0 // ~-14 dBFS
+        val gain = if (rms < 200.0) 1.0 else (targetRms / rms).coerceIn(0.8, 3.0)
+        val ceiling = 27500.0 // ~-1.5 dBFS
+        val knee = 23000.0
+        val headroom = ceiling - knee
+
+        return ShortArray(proc.size) { i ->
+            val v = proc[i] * gain
+            val absV = kotlin.math.abs(v)
+            val limited = if (absV <= knee) {
+                v
+            } else {
+                val sign = if (v >= 0.0) 1.0 else -1.0
+                sign * (knee + headroom * kotlin.math.tanh((absV - knee) / headroom))
+            }
+            limited.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+    }
+
+    /** Gentle low-pass FIR filter (used only if source exceeds 48 kHz). */
     private fun lowPassHann(samples: ShortArray, sampleRate: Int, cutoffHz: Double): ShortArray {
         val halfTaps = 8
         val fc = cutoffHz / sampleRate.toDouble()
@@ -405,28 +474,6 @@ class QuickReplyEngine(
             out[i] = acc.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         return out
-    }
-
-    /** Gentle RMS normalization toward -14 dBFS with peak cap at -1 dBFS (matches greeting.wav loudness). */
-    private fun normalizeRms(samples: ShortArray): ShortArray {
-        if (samples.isEmpty()) return samples
-        var sumSq = 0.0
-        var peak = 1
-        for (s in samples) {
-            val v = s.toInt()
-            sumSq += v.toDouble() * v.toDouble()
-            val a = kotlin.math.abs(v)
-            if (a > peak) peak = a
-        }
-        val rms = kotlin.math.sqrt(sumSq / samples.size)
-        if (rms < 200.0) return samples // leave near-silence alone
-        val targetRms = 6500.0 // ~-14 dBFS
-        val maxPeak = 29200.0  // ~-1 dBFS
-        val gain = min(targetRms / rms, maxPeak / peak.toDouble()).coerceIn(0.8, 3.0)
-        if (kotlin.math.abs(gain - 1.0) < 0.05) return samples
-        return ShortArray(samples.size) { i ->
-            (samples[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-        }
     }
 
     private fun le16(b: ByteArray, o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)

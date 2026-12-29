@@ -4,19 +4,22 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 
 /**
- * Framed binary IPC protocol over an abstract Unix domain socket (LocalServerSocket).
+ * Framed binary IPC protocol over authenticated loopback TCP (127.0.0.1).
  *
  * Wire format (big-endian, 9-byte header):
  *   [1B opcode][4B uint32 epoch][4B int32 payloadLen][payloadLen bytes]
  *
- * All PCM audio frames (OP_DOWNLINK_PCM / OP_UPLINK_PCM) are unified:
- *   16,000 Hz, mono, signed 16-bit little-endian PCM (640 bytes = 20 ms).
+ * Downlink (OP_DOWNLINK_PCM): 16,000 Hz, mono, signed 16-bit LE PCM (640 bytes = 20 ms) for STT.
+ * Uplink   (OP_UPLINK_PCM):   48,000 Hz, mono, signed 16-bit LE PCM (1920 bytes = 20 ms),
+ *   duplicated to stereo inside DuplexAudioSession to match SM8550 incall_music_uplink natively.
  */
 object BridgeProtocol {
     const val SOCKET_NAME = "dev.afterbeep.bridge"
     const val BRIDGE_INFO_FILE = "bridge.json"
     const val SAMPLE_RATE = 16_000
     const val FRAME_BYTES_20MS = 640 // 16000 * 2 bytes * 0.020 s
+    const val UPLINK_SAMPLE_RATE = 48_000
+    const val UPLINK_FRAME_BYTES_20MS = 1920 // 48000 * 2 bytes * 0.020 s
     const val MAX_FRAME_BYTES = 65_536
 
     // Daemon -> App

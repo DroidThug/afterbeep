@@ -117,14 +117,14 @@ class DuplexAudioSession(
         synchronized(trackLock) {
             audioTrack?.let { return it }
             if (!active.get()) return null
-            // incall_music_uplink on OnePlus 11 (SM8550 kalama) requires CHANNEL_OUT_STEREO (0x0003)
+            // incall_music_uplink on OnePlus 11 (SM8550 kalama) natively runs at 48 kHz CHANNEL_OUT_STEREO (0x0003)
             val fmt = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(BridgeProtocol.SAMPLE_RATE)
+                .setSampleRate(BridgeProtocol.UPLINK_SAMPLE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                 .build()
             val minBuf = AudioTrack.getMinBufferSize(
-                BridgeProtocol.SAMPLE_RATE,
+                BridgeProtocol.UPLINK_SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
@@ -158,7 +158,7 @@ class DuplexAudioSession(
             val pref = tx != null && track.setPreferredDevice(tx)
             track.play()
             audioTrack = track
-            log("uplink track opened stereo preferred=$pref routed=${track.routedDevice?.type}")
+            log("uplink track opened 48k stereo preferred=$pref routed=${track.routedDevice?.type}")
             return track
         }
     }
@@ -253,9 +253,9 @@ class DuplexAudioSession(
     private fun playbackLoop() {
         var consecutiveDeadErrors = 0
         var nextTrackRetryMs = 0L
-        // 20 ms stereo silence frame (16 kHz * 0.02 s * 2 ch * 2 bytes = 1280 bytes)
+        // 20 ms stereo silence frame (48 kHz * 0.02 s * 2 ch * 2 bytes = 3840 bytes)
         // Keeps the single SM8550 incall_music_uplink AudioTrack continuously clocked with zero close/reopen churn.
-        val silenceStereo20ms = ByteArray(BridgeProtocol.FRAME_BYTES_20MS * 2)
+        val silenceStereo20ms = ByteArray(BridgeProtocol.UPLINK_FRAME_BYTES_20MS * 2)
         try {
             while (active.get()) {
                 if (flushRequested.getAndSet(false)) {
