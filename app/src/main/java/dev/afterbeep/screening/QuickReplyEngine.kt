@@ -452,6 +452,8 @@ class QuickReplyEngine(
         }
 
         // 3) RMS normalize toward -14 dBFS with soft-knee tanh ceiling at ~-1.5 dBFS
+        //    plus 100 ms leading silence pad (wakes modem DTX/AGC gate before the first consonant)
+        //    and gentle 5 ms fade-in / 10 ms fade-out to prevent edge pops.
         val rms = kotlin.math.sqrt(sumSq / proc.size)
         val targetRms = 6500.0 // ~-14 dBFS
         val gain = if (rms < 200.0) 1.0 else (targetRms / rms).coerceIn(0.8, 3.0)
@@ -459,8 +461,15 @@ class QuickReplyEngine(
         val knee = 23000.0
         val headroom = ceiling - knee
 
-        return ShortArray(proc.size) { i ->
-            val v = proc[i] * gain
+        val leadPad = sampleRate / 10          // 100 ms leading silence
+        val fadeIn = (sampleRate * 5) / 1000   // 5 ms fade-in
+        val fadeOut = (sampleRate * 10) / 1000 // 10 ms fade-out
+
+        val out = ShortArray(leadPad + proc.size)
+        for (i in proc.indices) {
+            var v = proc[i] * gain
+            if (i < fadeIn) v *= (i.toDouble() / fadeIn)
+            else if (i >= proc.size - fadeOut) v *= ((proc.size - 1 - i).toDouble() / fadeOut).coerceAtLeast(0.0)
             val absV = kotlin.math.abs(v)
             val limited = if (absV <= knee) {
                 v
@@ -468,8 +477,9 @@ class QuickReplyEngine(
                 val sign = if (v >= 0.0) 1.0 else -1.0
                 sign * (knee + headroom * kotlin.math.tanh((absV - knee) / headroom))
             }
-            limited.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            out[leadPad + i] = limited.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
+        return out
     }
 
     /** Gentle low-pass FIR filter (used only if source exceeds 48 kHz). */
