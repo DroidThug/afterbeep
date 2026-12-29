@@ -4,7 +4,6 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
-import android.provider.Settings
 import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.data.AppSettings
 import dev.afterbeep.engine.bridge.BridgeEvent
@@ -216,13 +215,11 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         transcriber = tr
         tr.start()
         ScreeningService.updateNotification(app)
-        if (!Settings.canDrawOverlays(app)) {
-            launchScreeningSheet()
-            // Fallback when overlay permission is revoked: re-fire once after ~450 ms as ColorOS InCallActivity re-fronts itself
-            scope.launch {
-                delay(450)
-                if (_state.value.active && !Settings.canDrawOverlays(app)) launchScreeningSheet()
-            }
+        launchScreeningSheet()
+        // ColorOS InCallActivity re-fronts itself on RINGING -> ACTIVE; re-fire once after ~450 ms to stay on top
+        scope.launch {
+            delay(450)
+            if (_state.value.active) launchScreeningSheet()
         }
 
         // Use dedicated screening opener (never accidentally play the voicemail "after the beep" greeting.wav)

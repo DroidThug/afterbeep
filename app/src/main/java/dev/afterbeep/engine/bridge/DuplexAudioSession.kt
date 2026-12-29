@@ -87,13 +87,14 @@ class DuplexAudioSession(
         uplinkQueue.clear()
         flushRequested.set(true)
         if (speechPendingEmit) {
+            val rem = pendingSpeechMs()
             speechPendingEmit = false
-            emitUplinkDrained(lastSpeechEpoch)
+            emitUplinkDrained(lastSpeechEpoch, rem)
         }
     }
 
-    private fun emitUplinkDrained(epoch: Int) {
-        log("OP_UPLINK_DRAINED epoch=$epoch pendingMs=${pendingSpeechMs()}")
+    private fun emitUplinkDrained(epoch: Int, remainingMs: Long) {
+        log("OP_UPLINK_DRAINED epoch=$epoch pendingMs=$remainingMs")
         runCatching {
             BridgeProtocol.writeFrame(socketOut, BridgeProtocol.OP_UPLINK_DRAINED, epoch)
         }
@@ -346,9 +347,10 @@ class DuplexAudioSession(
                 if (activeTrack != null && speechPendingEmit) {
                     val head = activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                     if (head >= lastSpeechEndFrame) {
+                        val rem = pendingSpeechMs()
                         val drainedEpoch = lastSpeechEpoch
                         speechPendingEmit = false
-                        emitUplinkDrained(drainedEpoch)
+                        emitUplinkDrained(drainedEpoch, rem)
                     }
                 }
                 val now = System.currentTimeMillis()
@@ -374,14 +376,14 @@ class DuplexAudioSession(
                     log("openUplinkTrack failed x$consecutiveDeadErrors -> backoff ${backoffMs}ms")
                     continue
                 }
-                // Gate first real speech chunk on TYPE_TELEPHONY routing (write 10 ms silence frames up to 400 ms)
+                // Gate first real speech chunk on TYPE_TELEPHONY routing (write zeroed 10 ms silence frames up to 400 ms)
                 if (chunk != null && awaitingRouteGate) {
                     val gateDeadline = System.currentTimeMillis() + 400L
                     val silence10msBytes = BridgeProtocol.UPLINK_FRAME_BYTES_20MS // 1920 B = 10 ms stereo @ 48 kHz
+                    val zeroGate10ms = ByteArray(silence10msBytes)
                     var routedOk = track.routedDevice?.type == AudioDeviceInfo.TYPE_TELEPHONY
                     while (!routedOk && active.get() && !routeLost.get() && System.currentTimeMillis() < gateDeadline) {
-                        val cn = fillComfortNoiseFrame()
-                        val w = track.write(cn, 0, silence10msBytes, AudioTrack.WRITE_BLOCKING)
+                        val w = track.write(zeroGate10ms, 0, silence10msBytes, AudioTrack.WRITE_BLOCKING)
                         if (w < 0) break
                         totalWrittenFrames += w / 4L
                         routedOk = track.routedDevice?.type == AudioDeviceInfo.TYPE_TELEPHONY

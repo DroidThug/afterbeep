@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.R
@@ -111,20 +110,15 @@ class ScreeningService : Service() {
         }
 
         fun buildNotification(ctx: Context, s: ScreeningUiState): Notification {
-            val hasOverlay = Settings.canDrawOverlays(ctx)
             if (s.phase == ScreeningPhase.RINGING_OFFER) {
-                val screenPi = if (hasOverlay) {
-                    serviceAction(ctx, 104, ACTION_START_SCREENING)
-                } else {
-                    // Use PendingIntent.getActivity fallback when overlay permission isn't granted (exempt from Android 14+ BAL)
-                    PendingIntent.getActivity(
-                        ctx, 104,
-                        Intent(ctx, ScreeningActivity::class.java)
-                            .putExtra(ScreeningActivity.EXTRA_START_MANUAL_SCREENING, true)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
-                }
+                // Use PendingIntent.getActivity so tapping "Screen call" is 100% exempt from Android 14+ BAL
+                val screenPi = PendingIntent.getActivity(
+                    ctx, 104,
+                    Intent(ctx, ScreeningActivity::class.java)
+                        .putExtra(ScreeningActivity.EXTRA_START_MANUAL_SCREENING, true)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
                 val title = buildString {
                     append("Incoming · ")
                     append(s.displayName)
@@ -168,7 +162,7 @@ class ScreeningService : Service() {
                 if (s.isTrai1600) append(" (Bank/Service)")
             }
 
-            val builder = NotificationCompat.Builder(ctx, AfterbeepApp.CH_SCREENING)
+            return NotificationCompat.Builder(ctx, AfterbeepApp.CH_SCREENING)
                 .setSmallIcon(R.drawable.ic_stat_beep)
                 .setColor(0xFFFF8A4C.toInt())
                 .setContentTitle(title)
@@ -179,13 +173,11 @@ class ScreeningService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(openIntent)
+                .setFullScreenIntent(openIntent, true)
                 .addAction(R.drawable.ic_stat_beep, "Answer Live", answerPi)
                 .addAction(R.drawable.ic_stat_beep, if (s.earPeekEnabled) "Mute Ear" else "Listen In", peekPi)
                 .addAction(R.drawable.ic_stat_beep, "Hang Up", hangupPi)
-            if (!hasOverlay) {
-                builder.setFullScreenIntent(openIntent, true)
-            }
-            return builder.build()
+                .build()
         }
 
         private fun serviceAction(ctx: Context, code: Int, action: String): PendingIntent =
