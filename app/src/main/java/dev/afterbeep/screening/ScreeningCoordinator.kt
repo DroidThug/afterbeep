@@ -58,7 +58,12 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bridge get() = app.engine.bridge
     private val repo get() = app.repository
-    private val replies = QuickReplyEngine(app, bridge)
+    private val replies = QuickReplyEngine(
+        ctx = app,
+        bridge = bridge,
+        leadPadMsProvider = { repo.settings.state.value.ttsLeadPadMs },
+        comfortNoiseLsbProvider = { repo.settings.state.value.comfortNoiseLsb },
+    )
     private val repliesDir: File get() = File(repo.dataDir, "replies").also { it.mkdirs() }
     private val screeningOpenerWav: File get() = File(repo.dataDir, "screening_opener.wav")
 

@@ -220,6 +220,18 @@ fun SettingsScreen(vm: MainViewModel) {
             ) { v ->
                 vm.updateSettings { it.copy(screeningSheetStyle = if (v) "coloros" else "afterbeep") }
             }
+            Divider()
+            SliderRow("Reply onset pad", "${s.ttsLeadPadMs} ms lead before speech", s.ttsLeadPadMs.toFloat(), 0f..300f) { v ->
+                vm.updateSettings { it.copy(ttsLeadPadMs = (v / 10).toInt() * 10) }
+            }
+            Divider()
+            val dbfsLabel = if (s.comfortNoiseLsb <= 0) "Off (digital zero)" else {
+                val db = (20.0 * kotlin.math.log10(s.comfortNoiseLsb / 32768.0)).toInt()
+                "${s.comfortNoiseLsb} LSB (~$db dBFS)"
+            }
+            SliderRow("Comfort noise floor", dbfsLabel, s.comfortNoiseLsb.toFloat(), 0f..64f) { v ->
+                vm.updateSettings { it.copy(comfortNoiseLsb = v.toInt()) }
+            }
         }
         Card {
             Text("Live screening alerts", style = MaterialTheme.typography.titleMedium, color = Ab.Text)

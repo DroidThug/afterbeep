@@ -151,6 +151,7 @@ class EngineController(private val app: AfterbeepApp) {
                 .put("liveScreenContacts", screenContacts)
                 .put("knownNumbers", JSONArray(if (needsKnownList) repo.allContactNumberTails() else emptyList()))
                 .put("contactClips", clips)
+                .put("comfortNoiseLsb", s.comfortNoiseLsb)
                 .put("ringThrough", JSONArray(if (s.starredRingThrough) repo.starredNumbers() else emptyList()))
             val tmp = File(repo.dataDir, "config.json.tmp")
             tmp.writeText(o.toString(2)); tmp.renameTo(f)

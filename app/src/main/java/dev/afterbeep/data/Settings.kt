@@ -31,6 +31,10 @@ data class AppSettings(
     val liveScreenKnown: Boolean = false,
     /** Screening sheet visual theme: "coloros" (pure neutral glass, default) or "afterbeep" (warm brand). */
     val screeningSheetStyle: String = "coloros",
+    /** Leading comfort-noise pad before each TTS/reply utterance (ms) to wake modem DTX/AGC. */
+    val ttsLeadPadMs: Int = 100,
+    /** Keepalive/pad comfort-noise amplitude in LSB (0 = digital zero, 4 ≈ -78 dBFS, 64 ≈ -54 dBFS). */
+    val comfortNoiseLsb: Int = 4,
     /** Dedicated live-screening opening prompt (separate from voicemail greeting.wav). */
     val screeningOpenerText: String = DEFAULT_SCREENING_OPENER,
     /** JSON array of specific saved-contact numbers to auto-screen even when liveScreenKnown is off. */
@@ -70,6 +74,8 @@ class SettingsStore(ctx: Context) {
         liveScreenUnknown = prefs.getBoolean("liveScreenUnknown", false),
         liveScreenKnown = prefs.getBoolean("liveScreenKnown", false),
         screeningSheetStyle = prefs.getString("screeningSheetStyle", "coloros") ?: "coloros",
+        ttsLeadPadMs = prefs.getInt("ttsLeadPadMs", 100).coerceIn(0, 300),
+        comfortNoiseLsb = prefs.getInt("comfortNoiseLsb", 4).coerceIn(0, 64),
         screeningOpenerText = prefs.getString("screeningOpenerText", AppSettings.DEFAULT_SCREENING_OPENER)
             ?: AppSettings.DEFAULT_SCREENING_OPENER,
         liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
@@ -97,6 +103,8 @@ class SettingsStore(ctx: Context) {
             .putBoolean("liveScreenUnknown", s.liveScreenUnknown)
             .putBoolean("liveScreenKnown", s.liveScreenKnown)
             .putString("screeningSheetStyle", s.screeningSheetStyle)
+            .putInt("ttsLeadPadMs", s.ttsLeadPadMs)
+            .putInt("comfortNoiseLsb", s.comfortNoiseLsb)
             .putString("screeningOpenerText", s.screeningOpenerText)
             .putString("liveScreenContactsJson", s.liveScreenContactsJson)
             .putString("contactClipsJson", s.contactClipsJson)

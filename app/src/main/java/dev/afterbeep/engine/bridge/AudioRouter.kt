@@ -23,6 +23,8 @@ interface AudioRouter {
     fun takeoverToLiveCall(saved: SavedAudioState)
     /** Full teardown after endCall() or caller hangup. */
     fun restoreAfterHangup(saved: SavedAudioState?)
+    /** Comfort-noise keepalive amplitude in LSB (0 = digital silence, 4 ≈ -78 dBFS, 64 ≈ -54 dBFS). */
+    fun comfortNoiseLsb(): Int = 4
 }
 
 data class SavedAudioState(
@@ -105,8 +107,9 @@ class OnePlusQualcommAudioRouter(
             if (useCallScreeningMode) callAudio("setMode", MODE_CALL_SCREENING)
         } else {
             // ColorOS 17 keeps the earpiece silent in MODE_CALL_SCREENING even with RX unmuted;
-            // switch to MODE_IN_CALL while keeping mic muted so Ear-Peek actually plays the caller.
+            // switch to MODE_IN_CALL and re-assert mic mute (some OEM HALs clear it on mode change).
             callAudio("setMode", MODE_IN_CALL)
+            callAudio("setMicrophoneMute", true)
             setAudioParam(DEVICE_RX_MUTE_OFF)
             VC_DOWNLINK_MUTE_OFF.forEach(::setAudioParam)
             callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_UNMUTE, 0)
@@ -114,6 +117,9 @@ class OnePlusQualcommAudioRouter(
         }
         log("setLocalRxMuted: muted=$muted")
     }
+
+    override fun comfortNoiseLsb(): Int =
+        (readConfig()?.optInt("comfortNoiseLsb", 4) ?: 4).coerceIn(0, 64)
 
     override fun setSyntheticRingMode(enabled: Boolean, saved: SavedAudioState) {
         if (enabled) {

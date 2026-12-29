@@ -37,6 +37,8 @@ import kotlin.math.min
 class QuickReplyEngine(
     private val ctx: Context,
     private val bridge: BridgeClient,
+    private val leadPadMsProvider: () -> Int = { 100 },
+    private val comfortNoiseLsbProvider: () -> Int = { 4 },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -461,17 +463,22 @@ class QuickReplyEngine(
         val knee = 23000.0
         val headroom = ceiling - knee
 
-        val leadPad = sampleRate / 10          // 100 ms leading silence
+        val padMs = leadPadMsProvider().coerceIn(0, 300)
+        val noiseAmp = comfortNoiseLsbProvider().coerceIn(0, 64)
+        val leadPad = (sampleRate * padMs) / 1000
         val fadeIn = (sampleRate * 5) / 1000   // 5 ms fade-in
         val fadeOut = (sampleRate * 10) / 1000 // 10 ms fade-out
 
         val out = ShortArray(leadPad + proc.size)
-        // Fill leading 100 ms pad with inaudible ±4 LSB comfort noise (~-78 dBFS) instead of literal zeros
+        // Fill leading pad with comfort noise (0 = digital silence, 4 ≈ -78 dBFS, 64 ≈ -54 dBFS)
         // so the modem DTX/VAD gate doesn't re-close right before the first consonant.
-        var ditherSeed = 0x13579BDF
-        for (i in 0 until leadPad) {
-            ditherSeed = ditherSeed * 1664525 + 1013904223
-            out[i] = (((ditherSeed ushr 29) and 0x07) - 4).toShort()
+        if (noiseAmp > 0 && leadPad > 0) {
+            val span = noiseAmp * 2 + 1
+            var ditherSeed = 0x13579BDF
+            for (i in 0 until leadPad) {
+                ditherSeed = ditherSeed * 1664525 + 1013904223
+                out[i] = (((ditherSeed ushr 16) and 0x7FFF) % span - noiseAmp).toShort()
+            }
         }
         for (i in proc.indices) {
             var v = proc[i] * gain

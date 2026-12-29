@@ -255,20 +255,28 @@ class DuplexAudioSession(
         var consecutiveDeadErrors = 0
         var nextTrackRetryMs = 0L
         // 20 ms stereo comfort-noise keepalive frame (48 kHz * 0.02 s * 2 ch * 2 bytes = 3840 bytes).
-        // Uses inaudible ±4 LSB dither (~-78 dBFS) instead of literal 0x00 zeros so the Qualcomm
-        // EVS/AMR-WB modem DTX/VAD gate stays warm and never dips on the opening consonant of a reply.
-        val silenceStereo20ms = ByteArray(BridgeProtocol.UPLINK_FRAME_BYTES_20MS * 2).also { buf ->
-            var seed = 0x5A3C1E9D
+        // Advances LCG per frame (no 50 Hz periodicity even at higher comfort-noise floors) so the
+        // Qualcomm EVS/AMR-WB modem DTX/VAD gate stays warm.
+        val comfortNoiseBuf = ByteArray(BridgeProtocol.UPLINK_FRAME_BYTES_20MS * 2)
+        val noiseAmp = router.comfortNoiseLsb().coerceIn(0, 64)
+        var noiseSeed = 0x5A3C1E9D
+        fun fillComfortNoiseFrame(): ByteArray {
+            if (noiseAmp <= 0) {
+                comfortNoiseBuf.fill(0)
+                return comfortNoiseBuf
+            }
+            val span = noiseAmp * 2 + 1
             var i = 0
-            while (i + 3 < buf.size) {
-                seed = seed * 1664525 + 1013904223
-                val s = ((seed ushr 29) and 0x07) - 4 // -4..+3 LSB
+            while (i + 3 < comfortNoiseBuf.size) {
+                noiseSeed = noiseSeed * 1664525 + 1013904223
+                val s = ((noiseSeed ushr 16) and 0x7FFF) % span - noiseAmp
                 val lo = (s and 0xff).toByte()
                 val hi = ((s ushr 8) and 0xff).toByte()
-                buf[i] = lo; buf[i + 1] = hi
-                buf[i + 2] = lo; buf[i + 3] = hi
+                comfortNoiseBuf[i] = lo; comfortNoiseBuf[i + 1] = hi
+                comfortNoiseBuf[i + 2] = lo; comfortNoiseBuf[i + 3] = hi
                 i += 4
             }
+            return comfortNoiseBuf
         }
         try {
             while (active.get()) {
@@ -283,9 +291,9 @@ class DuplexAudioSession(
                 }
                 val chunk = uplinkQueue.poll(20, TimeUnit.MILLISECONDS)
                 val stereo = if (chunk == null) {
-                    // Only write keepalive silence once the track is open (no premature open before first utterance)
+                    // Only write keepalive comfort noise once the track is open (no premature open before first utterance)
                     if (audioTrack == null) continue
-                    silenceStereo20ms
+                    fillComfortNoiseFrame()
                 } else {
                     if (chunk.epoch < validEpoch.get()) continue
                     monoToStereo(chunk.pcm)
