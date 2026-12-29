@@ -284,8 +284,8 @@ class QuickReplyEngine(
                 bridge.sendUplinkPcm(pcm48k.copyOfRange(off, end), epoch)
                 off = end
                 frameIdx++
-                // Pace strictly to wall clock (20 ms per frame, 40 ms initial prefill)
-                val targetNs = startNs + (frameIdx - 2).coerceAtLeast(0) * 20_000_000L
+                // Pace strictly to wall clock (20 ms per frame, 80 ms initial prefill to absorb TCP jitter)
+                val targetNs = startNs + (frameIdx - 4).coerceAtLeast(0) * 20_000_000L
                 val sleepMs = (targetNs - System.nanoTime()) / 1_000_000L
                 if (sleepMs > 0) delay(sleepMs)
             }
@@ -466,6 +466,13 @@ class QuickReplyEngine(
         val fadeOut = (sampleRate * 10) / 1000 // 10 ms fade-out
 
         val out = ShortArray(leadPad + proc.size)
+        // Fill leading 100 ms pad with inaudible ±4 LSB comfort noise (~-78 dBFS) instead of literal zeros
+        // so the modem DTX/VAD gate doesn't re-close right before the first consonant.
+        var ditherSeed = 0x13579BDF
+        for (i in 0 until leadPad) {
+            ditherSeed = ditherSeed * 1664525 + 1013904223
+            out[i] = (((ditherSeed ushr 29) and 0x07) - 4).toShort()
+        }
         for (i in proc.indices) {
             var v = proc[i] * gain
             if (i < fadeIn) v *= (i.toDouble() / fadeIn)

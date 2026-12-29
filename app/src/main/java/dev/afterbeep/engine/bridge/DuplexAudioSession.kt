@@ -254,9 +254,22 @@ class DuplexAudioSession(
     private fun playbackLoop() {
         var consecutiveDeadErrors = 0
         var nextTrackRetryMs = 0L
-        // 20 ms stereo silence frame (48 kHz * 0.02 s * 2 ch * 2 bytes = 3840 bytes)
-        // Keeps the single SM8550 incall_music_uplink AudioTrack continuously clocked with zero close/reopen churn.
-        val silenceStereo20ms = ByteArray(BridgeProtocol.UPLINK_FRAME_BYTES_20MS * 2)
+        // 20 ms stereo comfort-noise keepalive frame (48 kHz * 0.02 s * 2 ch * 2 bytes = 3840 bytes).
+        // Uses inaudible ±4 LSB dither (~-78 dBFS) instead of literal 0x00 zeros so the Qualcomm
+        // EVS/AMR-WB modem DTX/VAD gate stays warm and never dips on the opening consonant of a reply.
+        val silenceStereo20ms = ByteArray(BridgeProtocol.UPLINK_FRAME_BYTES_20MS * 2).also { buf ->
+            var seed = 0x5A3C1E9D
+            var i = 0
+            while (i + 3 < buf.size) {
+                seed = seed * 1664525 + 1013904223
+                val s = ((seed ushr 29) and 0x07) - 4 // -4..+3 LSB
+                val lo = (s and 0xff).toByte()
+                val hi = ((s ushr 8) and 0xff).toByte()
+                buf[i] = lo; buf[i + 1] = hi
+                buf[i + 2] = lo; buf[i + 3] = hi
+                i += 4
+            }
+        }
         try {
             while (active.get()) {
                 if (flushRequested.getAndSet(false)) {
