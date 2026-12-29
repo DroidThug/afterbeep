@@ -355,16 +355,28 @@ class QuickReplyEngine(
         val resampled = if (srcRate == targetRate) {
             filtered
         } else {
+            // Catmull-Rom cubic interpolation (preserves high-frequency crispness on 24k -> 48k / 22.05k -> 48k)
             val outLen = ((filtered.size.toLong() * targetRate) / srcRate).toInt().coerceAtLeast(1)
             val arr = ShortArray(outLen)
             val ratio = srcRate.toDouble() / targetRate.toDouble()
+            val last = filtered.lastIndex
             for (i in 0 until outLen) {
                 val pos = i * ratio
                 val idx = pos.toInt()
-                val frac = pos - idx
-                val s0 = filtered[min(idx, filtered.lastIndex)].toDouble()
-                val s1 = filtered[min(idx + 1, filtered.lastIndex)].toDouble()
-                arr[i] = (s0 + (s1 - s0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                val t = pos - idx
+                val p0 = filtered[(idx - 1).coerceIn(0, last)].toDouble()
+                val p1 = filtered[idx.coerceIn(0, last)].toDouble()
+                val p2 = filtered[(idx + 1).coerceIn(0, last)].toDouble()
+                val p3 = filtered[(idx + 2).coerceIn(0, last)].toDouble()
+                val t2 = t * t
+                val t3 = t2 * t
+                val v = 0.5 * (
+                    (2.0 * p1) +
+                        (-p0 + p2) * t +
+                        (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+                        (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+                    )
+                arr[i] = v.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             }
             arr
         }
@@ -381,24 +393,32 @@ class QuickReplyEngine(
 
     /**
      * Broadcast/telephony voice mastering chain for AMR-WB / EVS vocoders:
-     *  1) 110 Hz high-pass filter (removes sub-bass rumble that wastes bits & triggers AGC pumping)
-     *  2) Gentle +2.2 dB peaking EQ at 3 kHz (Q=1.1) for consonant clarity
-     *  3) Light RMS normalization toward -14 dBFS with soft-knee limiting at -1.5 dBFS
+     *  1) 100 Hz 2nd-order Butterworth high-pass filter (removes sub-bass rumble that wastes bits & triggers AGC pumping)
+     *  2) Gentle +2.0 dB peaking EQ at 3.2 kHz (Q=1.0) for consonant clarity
+     *  3) Light RMS normalization toward -14 dBFS with soft-knee tanh limiting at -1.5 dBFS
      */
     private fun masterVoiceForTelephony(samples: ShortArray, sampleRate: Int): ShortArray {
         if (samples.isEmpty()) return samples
 
-        // 1) 1st-order 110 Hz high-pass
-        val hpRc = 1.0 / (2.0 * Math.PI * 110.0)
-        val dt = 1.0 / sampleRate.toDouble()
-        val hpAlpha = hpRc / (hpRc + dt)
-        var prevX = 0.0
-        var prevY = 0.0
+        // 1) Audio EQ Cookbook 2nd-order Butterworth high-pass: f0=100 Hz, Q=0.7071
+        val hpW0 = 2.0 * Math.PI * 100.0 / sampleRate.toDouble()
+        val hpCos = kotlin.math.cos(hpW0)
+        val hpAlpha = kotlin.math.sin(hpW0) / (2.0 * 0.70710678)
+        val hpA0 = 1.0 + hpAlpha
+        val hpB0 = ((1.0 + hpCos) / 2.0) / hpA0
+        val hpB1 = (-(1.0 + hpCos)) / hpA0
+        val hpB2 = ((1.0 + hpCos) / 2.0) / hpA0
+        val hpA1 = (-2.0 * hpCos) / hpA0
+        val hpA2 = (1.0 - hpAlpha) / hpA0
+        var hx1 = 0.0
+        var hx2 = 0.0
+        var hy1 = 0.0
+        var hy2 = 0.0
 
-        // 2) Audio EQ Cookbook peaking bell: f0=3000 Hz, Q=1.1, gain=+2.2 dB
-        val w0 = 2.0 * Math.PI * 3000.0 / sampleRate.toDouble()
-        val aLin = Math.pow(10.0, 2.2 / 40.0)
-        val alphaEq = kotlin.math.sin(w0) / (2.0 * 1.1)
+        // 2) Audio EQ Cookbook peaking bell: f0=3200 Hz, Q=1.0, gain=+2.0 dB
+        val w0 = 2.0 * Math.PI * 3200.0 / sampleRate.toDouble()
+        val aLin = Math.pow(10.0, 2.0 / 40.0)
+        val alphaEq = kotlin.math.sin(w0) / (2.0 * 1.0)
         val cosW0 = kotlin.math.cos(w0)
         val a0 = 1.0 + alphaEq / aLin
         val b0 = (1.0 + alphaEq * aLin) / a0
@@ -415,9 +435,11 @@ class QuickReplyEngine(
         var sumSq = 0.0
         for (i in samples.indices) {
             val x = samples[i].toDouble()
-            val hp = hpAlpha * (prevY + x - prevX)
-            prevX = x
-            prevY = hp
+            val hp = hpB0 * x + hpB1 * hx1 + hpB2 * hx2 - hpA1 * hy1 - hpA2 * hy2
+            hx2 = hx1
+            hx1 = x
+            hy2 = hy1
+            hy1 = hp
 
             val eq = b0 * hp + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             x2 = x1

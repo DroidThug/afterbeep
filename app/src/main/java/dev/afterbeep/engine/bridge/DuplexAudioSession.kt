@@ -132,7 +132,8 @@ class DuplexAudioSession(
                 log("AudioTrack.getMinBufferSize invalid: $minBuf")
                 return null
             }
-            val bufSize = max(minBuf * 4, 48000)
+            // ~160 ms at 48 kHz stereo (3840 bytes = 20 ms) — snappy barge-in without underruns
+            val bufSize = max(minBuf * 2, BridgeProtocol.UPLINK_FRAME_BYTES_20MS * 2 * 8)
             val track = try {
                 AudioTrack.Builder()
                     .setAudioAttributes(
