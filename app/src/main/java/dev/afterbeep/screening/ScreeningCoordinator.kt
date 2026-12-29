@@ -73,6 +73,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val ringLock = Any()
     @Volatile private var transcriber: LiveTranscriber? = null
     @Volatile private var syntheticRingtone: Ringtone? = null
+    @Volatile private var isManualSession = false
     private var partialTimeoutJob: Job? = null
     @Volatile private var lastChipId: String? = null
     @Volatile private var lastChipAtMs: Long = 0L
@@ -117,6 +118,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     }
 
     private fun onCallRinging(number: String, manualOffer: Boolean) {
+        isManualSession = manualOffer
         val digits = CallRouter.normalizeIndiaDigits(number)
         val is1600 = repo.settings.state.value.tagTrai1600 && CallRouter.isTrai1600Service(digits)
         val name = repo.lookupName(number)
@@ -295,10 +297,14 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     }
 
     private fun startSyntheticRing() {
+        if (isManualSession) {
+            android.util.Log.i("Afterbeep", "startSyntheticRing: skipped for manual offer session")
+            return
+        }
         synchronized(ringLock) {
             if (_state.value.syntheticRinging || !_state.value.active) return
             bridge.setSyntheticRingMode(true)
-            val started = runCatching {
+            val result = runCatching {
                 val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 val rt = RingtoneManager.getRingtone(app, uri)
                 rt.audioAttributes = AudioAttributes.Builder()
@@ -309,8 +315,9 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 rt.play()
                 syntheticRingtone = rt
                 _state.update { it.copy(syntheticRinging = true) }
-            }.isSuccess
-            if (!started) {
+            }
+            android.util.Log.i("Afterbeep", "startSyntheticRing: success=${result.isSuccess} err=${result.exceptionOrNull()?.message}")
+            if (result.isFailure) {
                 bridge.setSyntheticRingMode(false)
             }
         }

@@ -476,7 +476,9 @@ class QuickReplyEngine(
         if (noiseAmp > 0 && leadPad > 0) {
             var ditherSeed = 0x13579BDF
             var lp = 0.0
-            val wakePeak = kotlin.math.max(noiseAmp.toDouble(), 150.0) // ~-47 dBFS soft wake-up floor
+            // 1-pole LP (0.85/0.15) attenuates uniform white-noise RMS by ~0.1645x,
+            // so wakePeak = 800.0 lands right at ~-48 dBFS RMS at the end of the ramp.
+            val wakePeak = kotlin.math.max(noiseAmp.toDouble() * 6.0, 800.0)
             for (i in 0 until leadPad) {
                 ditherSeed = ditherSeed * 1664525 + 1013904223
                 val white = (((ditherSeed ushr 16) and 0x7FFF) / 16384.0) - 1.0 // -1..+1
