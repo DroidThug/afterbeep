@@ -69,6 +69,19 @@
         </service>
 
         <service
+            android:name=".ui.ScreenPillAccessibilityService"
+            android:exported="false"
+            android:label="Afterbeep Screen Call Button"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/screen_pill_a11y" />
+        </service>
+
+        <service
             android:name=".engine.StatusService"
             android:exported="false"
             android:foregroundServiceType="specialUse">

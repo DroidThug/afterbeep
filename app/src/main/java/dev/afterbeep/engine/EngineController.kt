@@ -311,16 +311,24 @@ class EngineController(private val app: AfterbeepApp) {
                 val apk = app.applicationInfo.sourceDir
                 val dir = repo.dataDir.absolutePath
                 val appUid = android.os.Process.myUid()
-                // One-tap idempotent uid 2000 provisioning (overlay, background execution, Doze exemption, active bucket)
+                // One-tap idempotent uid 2000 provisioning (overlay, restricted settings, a11y pill service, Doze, active bucket)
                 runCatching {
                     val pkg = app.packageName
+                    val svc = "$pkg/$pkg.ui.ScreenPillAccessibilityService"
                     shell(
                         adb,
                         "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
+                            "cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; " +
                             "cmd appops set $pkg RUN_IN_BACKGROUND allow; " +
                             "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow; " +
                             "dumpsys deviceidle whitelist +$pkg; " +
-                            "am set-standby-bucket $pkg active"
+                            "am set-standby-bucket $pkg active; " +
+                            "cur=\$(settings get secure enabled_accessibility_services); " +
+                            "case \":\$cur:\" in *\":$svc:\"*|*\":$pkg/.ui.ScreenPillAccessibilityService:\"*) ;; *) " +
+                            "if [ -z \"\$cur\" ] || [ \"\$cur\" = \"null\" ]; then " +
+                            "settings put secure enabled_accessibility_services \"$svc\"; " +
+                            "else settings put secure enabled_accessibility_services \"\$cur:$svc\"; fi ;; esac; " +
+                            "settings put secure accessibility_enabled 1"
                     )
                 }.onFailure { slog("provisioning skipped: ${it.message}") }
                 // Never kill the running engine: the new one asks it to hand over and it finishes any call first.
