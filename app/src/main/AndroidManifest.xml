@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Opt-in: lets live screening open reliably over other apps/dialer (Android 14+ BAL exemption). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Android 16 Live Updates: lets the status notification be promoted (pinned on top, status-bar chip) -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Granted once over our own adb connection; lets us flip Wireless debugging on at boot to restart the engine. -->
@@ -54,7 +56,7 @@
             android:taskAffinity=""
             android:showWhenLocked="true"
             android:turnScreenOn="true"
-            android:theme="@style/Theme.Afterbeep.Translucent"
+            android:theme="@style/Theme.Afterbeep"
             android:windowSoftInputMode="adjustResize" />
 
         <service

@@ -91,15 +91,6 @@ class ScreeningActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            runCatching {
-                val lp = window.attributes
-                lp.blurBehindRadius = 60
-                window.attributes = lp
-            }
-        }
         enableEdgeToEdge()
 
         val app = AfterbeepApp.instance
@@ -192,12 +183,13 @@ private fun FullScreenScreeningUi(
     Box(
         Modifier
             .fillMaxSize()
+            .background(Color(0xFF0B0C10))
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        if (warmTheme) Color(0x663B2318) else Color(0x6620222A),
-                        Color(0x8A101116),
-                        Color(0xAD0A0B0F),
+                        if (warmTheme) Color(0x663B2318) else Color(0x66202633),
+                        Color(0x40101116),
+                        Color(0x000A0B0F),
                     ),
                     center = Offset(780f, 520f),
                     radius = 1200f,
@@ -217,7 +209,7 @@ private fun FullScreenScreeningUi(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 72.dp, bottom = 14.dp),
+                    .padding(top = 96.dp, bottom = 14.dp),
             ) {
                 Box(
                     Modifier

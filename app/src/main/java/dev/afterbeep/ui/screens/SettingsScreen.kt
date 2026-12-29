@@ -228,13 +228,24 @@ fun SettingsScreen(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
             )
             Spacer(Modifier.height(12.dp))
-            GhostButton("Screening notification settings") {
-                ctx.startActivity(
-                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-                        .putExtra(Settings.EXTRA_CHANNEL_ID, dev.afterbeep.AfterbeepApp.CH_SCREENING)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GhostButton("Notification settings") {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                            .putExtra(Settings.EXTRA_CHANNEL_ID, dev.afterbeep.AfterbeepApp.CH_SCREENING)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                val canOverlay = Settings.canDrawOverlays(ctx)
+                GhostButton(if (canOverlay) "Overlay: On" else "Allow overlay") {
+                    ctx.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:${ctx.packageName}"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
             }
         }
 
