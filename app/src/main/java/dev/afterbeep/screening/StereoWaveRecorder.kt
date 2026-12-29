@@ -88,7 +88,7 @@ class StereoWaveRecorder(
     }
 
     /** Clocked write: for each 16 kHz downlink PCM16 frame, pop matching uplink samples and interleave stereo. */
-    fun onDownlink16k(downlinkPcm: ByteArray) {
+    fun onDownlink16k(downlinkPcm: ByteArray, detectSpeech: Boolean = true) {
         val frames = downlinkPcm.size / 2
         if (frames <= 0) return
         synchronized(lock) {
@@ -100,7 +100,9 @@ class StereoWaveRecorder(
                 val lLo = downlinkPcm[2 * i]
                 val lHi = downlinkPcm[2 * i + 1]
                 val lSample = ((lLo.toInt() and 0xff) or (lHi.toInt() shl 8)).toShort()
-                sumSq += lSample.toDouble() * lSample.toDouble()
+                if (detectSpeech && !sawCallerSpeech) {
+                    sumSq += lSample.toDouble() * lSample.toDouble()
+                }
 
                 val rSample: Short = if (ringCount > 0) {
                     val v = uplinkRing[ringHead]
@@ -117,7 +119,7 @@ class StereoWaveRecorder(
                 interleaved[o + 2] = (rInt and 0xff).toByte()
                 interleaved[o + 3] = ((rInt ushr 8) and 0xff).toByte()
             }
-            if (!sawCallerSpeech) {
+            if (detectSpeech && !sawCallerSpeech) {
                 val rms = sqrt(sumSq / frames)
                 if (rms >= SPEECH_RMS_THRESHOLD) {
                     sawCallerSpeech = true
