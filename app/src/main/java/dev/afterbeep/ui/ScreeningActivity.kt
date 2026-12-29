@@ -170,9 +170,7 @@ private fun FullScreenScreeningUi(
     )
 
     LaunchedEffect(state.transcript.size, state.partialText) {
-        if (state.transcript.isNotEmpty()) {
-            listState.animateScrollToItem(state.transcript.lastIndex)
-        }
+        listState.animateScrollToItem(state.transcript.size)
     }
 
     val answerGreen = if (warmTheme) Ab.Mint else Color(0xFF1FC774)
@@ -186,9 +184,9 @@ private fun FullScreenScreeningUi(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        if (warmTheme) Color(0xCC3B2318) else Color(0xCC2C2320),
-                        Color(0xE8131419),
-                        Color(0xF50B0C10),
+                        if (warmTheme) Color(0x553B2318) else Color(0x4D2C2320),
+                        Color(0x7A131419),
+                        Color(0x990B0C10),
                     ),
                     center = Offset(780f, 520f),
                     radius = 1200f,
@@ -264,15 +262,26 @@ private fun FullScreenScreeningUi(
                     key = { "${it.timestampMs}-${it.fromCaller}-${it.text.hashCode()}" },
                 ) { line ->
                     if (line.fromCaller) {
-                        Text(
-                            text = line.text,
-                            fontSize = 18.sp,
-                            lineHeight = 26.sp,
-                            color = Color.White.copy(alpha = 0.95f),
-                            modifier = Modifier
-                                .fillMaxWidth(0.92f)
-                                .padding(horizontal = 2.dp),
-                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(0.84f)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color(0x26000000))
+                                    .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = line.text,
+                                    fontSize = 17.sp,
+                                    lineHeight = 24.sp,
+                                    color = Color.White.copy(alpha = 0.96f),
+                                )
+                            }
+                        }
                     } else {
                         Row(
                             Modifier.fillMaxWidth(),
@@ -325,9 +334,24 @@ private fun FullScreenScreeningUi(
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                             )
                         }
+                    } else if (state.partialText.isNotBlank()) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(0.84f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0x1E000000))
+                                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(20.dp))
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = state.partialText + "…",
+                                fontSize = 17.sp,
+                                lineHeight = 24.sp,
+                                color = Color.White.copy(alpha = 0.80f),
+                            )
+                        }
                     } else {
                         val liveText = when {
-                            state.partialText.isNotBlank() -> state.partialText + "…"
                             state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
                             state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
                             state.earPeekEnabled -> "Listening in (mic muted)…"
@@ -335,10 +359,10 @@ private fun FullScreenScreeningUi(
                         }
                         Text(
                             text = liveText,
-                            fontSize = if (state.partialText.isNotBlank()) 18.sp else 14.sp,
-                            lineHeight = 25.sp,
-                            color = Color.White.copy(alpha = if (state.partialText.isNotBlank()) 0.80f else 0.52f),
-                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                            fontSize = 14.sp,
+                            lineHeight = 22.sp,
+                            color = Color.White.copy(alpha = 0.56f),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                         )
                     }
                 }
