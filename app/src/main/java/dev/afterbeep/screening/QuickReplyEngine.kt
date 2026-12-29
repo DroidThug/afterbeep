@@ -470,14 +470,20 @@ class QuickReplyEngine(
         val fadeOut = (sampleRate * 10) / 1000 // 10 ms fade-out
 
         val out = ShortArray(leadPad + proc.size)
-        // Fill leading pad with comfort noise (0 = digital silence, 4 ≈ -78 dBFS, 64 ≈ -54 dBFS)
-        // so the modem DTX/VAD gate doesn't re-close right before the first consonant.
+        // Soft low-passed VAD wake-up ramp inside the pre-speech lead pad (~-46 dBFS peak, ramping smoothly
+        // into the first consonant) so cellular/WebRTC DTX opens 1–2 frames early without raising idle hiss.
+        // Uses comfortNoiseLsb as a multiplier floor if set above default (keeps 0 = pure digital silence).
         if (noiseAmp > 0 && leadPad > 0) {
-            val span = noiseAmp * 2 + 1
             var ditherSeed = 0x13579BDF
+            var lp = 0.0
+            val wakePeak = kotlin.math.max(noiseAmp.toDouble(), 150.0) // ~-47 dBFS soft wake-up floor
             for (i in 0 until leadPad) {
                 ditherSeed = ditherSeed * 1664525 + 1013904223
-                out[i] = (((ditherSeed ushr 16) and 0x7FFF) % span - noiseAmp).toShort()
+                val white = (((ditherSeed ushr 16) and 0x7FFF) / 16384.0) - 1.0 // -1..+1
+                lp = lp * 0.85 + white * 0.15 // gentle low-pass ("pinkish", soft & non-harsh)
+                val t = i.toDouble() / leadPad.toDouble()
+                val env = t * t // smooth quadratic fade-in from 0 -> wakePeak
+                out[i] = (lp * wakePeak * env).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             }
         }
         for (i in proc.indices) {

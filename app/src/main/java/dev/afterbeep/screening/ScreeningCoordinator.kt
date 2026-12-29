@@ -178,6 +178,11 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
         tr.start()
         ScreeningService.updateNotification(app)
         launchScreeningSheet()
+        // ColorOS InCallActivity re-fronts itself on RINGING -> ACTIVE; re-fire once after ~450 ms to stay on top
+        scope.launch {
+            delay(450)
+            if (_state.value.active) launchScreeningSheet()
+        }
 
         // Use dedicated screening opener (never accidentally play the voicemail "after the beep" greeting.wav)
         if (screeningOpenerWav.exists()) {
