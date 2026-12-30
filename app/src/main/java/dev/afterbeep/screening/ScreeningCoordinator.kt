@@ -79,7 +79,10 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     private val knownGreetingWav: File get() = File(repo.dataDir, "known_greeting.wav")
     private val unknownGreetingWav: File get() = File(repo.dataDir, "unknown_greeting.wav")
     private val screeningOpenerWav: File get() = File(repo.dataDir, "screening_opener.wav")
-    private val silenceMonitor = SilenceMonitor()
+    private val silenceMonitor = SilenceMonitor(
+        firstSilenceMsProvider = { repo.settings.state.value.deadAirPromptSeconds * 1000L },
+        hangupSilenceMsProvider = { repo.settings.state.value.deadAirHangupSeconds * 1000L },
+    )
 
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()

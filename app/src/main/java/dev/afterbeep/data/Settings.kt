@@ -50,8 +50,10 @@ data class AppSettings(
     /** Per-group offline voicemail fallback after ringSeconds (matches Option A Intercept UI). */
     val unknownVoicemail: Boolean = true,
     val knownVoicemail: Boolean = true,
-    /** Dead-air prompt during live screening (10 s silence -> 1x prompt -> 6 s hangup). */
+    /** Dead-air prompt during live screening (default: 10 s silence -> 1x prompt -> 6 s hangup). */
     val deadAirPromptEnabled: Boolean = true,
+    val deadAirPromptSeconds: Int = 10,
+    val deadAirHangupSeconds: Int = 6,
     /** Opt-in: play synthetic ring on alarm stream so it stays loud during active calls. */
     val boostSyntheticRing: Boolean = false,
     /** Opt-in: block screenshots & hide live screening screen from recents (FLAG_SECURE). */
@@ -101,6 +103,8 @@ class SettingsStore(ctx: Context) {
         unknownVoicemail = prefs.getBoolean("unknownVoicemail", prefs.getBoolean("enabled", true)),
         knownVoicemail = prefs.getBoolean("knownVoicemail", prefs.getBoolean("enabled", true)),
         deadAirPromptEnabled = prefs.getBoolean("deadAirPromptEnabled", true),
+        deadAirPromptSeconds = prefs.getInt("deadAirPromptSeconds", 10).coerceIn(4, 25),
+        deadAirHangupSeconds = prefs.getInt("deadAirHangupSeconds", 6).coerceIn(3, 20),
         boostSyntheticRing = prefs.getBoolean("boostSyntheticRing", false),
         flagSecureScreening = prefs.getBoolean("flagSecureScreening", false),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
@@ -137,6 +141,8 @@ class SettingsStore(ctx: Context) {
             .putBoolean("unknownVoicemail", s.unknownVoicemail)
             .putBoolean("knownVoicemail", s.knownVoicemail)
             .putBoolean("deadAirPromptEnabled", s.deadAirPromptEnabled)
+            .putInt("deadAirPromptSeconds", s.deadAirPromptSeconds)
+            .putInt("deadAirHangupSeconds", s.deadAirHangupSeconds)
             .putBoolean("boostSyntheticRing", s.boostSyntheticRing)
             .putBoolean("flagSecureScreening", s.flagSecureScreening)
             .putString("greetingText", s.greetingText)

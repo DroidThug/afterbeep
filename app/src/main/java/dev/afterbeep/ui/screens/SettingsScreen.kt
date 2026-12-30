@@ -477,7 +477,7 @@ private fun ScreeningAudioSubscreen(
                 onUpdate { it.copy(silenceLocal = v) }
             }
             HorizontalDivider(color = Ab.Hairline)
-            ToggleRow("Dead-air prompt", "Ask once after 10 s silence, end 6 s later", s.deadAirPromptEnabled, Ab.Text) { v ->
+            ToggleRow("Dead-air prompt", "Ask once after ${s.deadAirPromptSeconds} s silence, end ${s.deadAirHangupSeconds} s later", s.deadAirPromptEnabled, Ab.Text) { v ->
                 onUpdate { it.copy(deadAirPromptEnabled = v) }
             }
             HorizontalDivider(color = Ab.Hairline)
@@ -524,6 +524,14 @@ private fun ScreeningAudioSubscreen(
                     }
                     SliderRow("Comfort noise floor", dbfsLabel, s.comfortNoiseLsb.toFloat(), 0f..64f) { v ->
                         onUpdate { it.copy(comfortNoiseLsb = v.toInt()) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    SliderRow("Dead-air prompt after", "${s.deadAirPromptSeconds} s", s.deadAirPromptSeconds.toFloat(), 4f..25f) { v ->
+                        onUpdate { it.copy(deadAirPromptSeconds = v.toInt()) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    SliderRow("Hang up after prompt", "${s.deadAirHangupSeconds} s", s.deadAirHangupSeconds.toFloat(), 3f..20f) { v ->
+                        onUpdate { it.copy(deadAirHangupSeconds = v.toInt()) }
                     }
                     HorizontalDivider(color = Ab.Hairline)
                     ToggleRow("Block screenshots", "Hide live screening from captures & recents", s.flagSecureScreening, Ab.Text) { v ->
