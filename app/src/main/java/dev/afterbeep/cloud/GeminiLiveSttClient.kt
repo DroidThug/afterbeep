@@ -10,6 +10,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -63,7 +64,7 @@ class GeminiLiveSttClient(
                     webSocket.close(1000, "closed")
                     return
                 }
-                Log.i(TAG, "LiveSTT connected (HTTP ${response.code})")
+                logCloud("LiveSTT connected HTTP ${response.code}")
                 val setup = JSONObject().put(
                     "setup",
                     JSONObject()
@@ -82,15 +83,20 @@ class GeminiLiveSttClient(
                 handleServerMessage(text)
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (closed.get()) return
+                handleServerMessage(bytes.utf8())
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code
                 response?.close()
-                Log.w(TAG, "LiveSTT failure code=$code err=${t.javaClass.simpleName}")
+                logCloud("LiveSTT failure code=$code err=${t.javaClass.simpleName}: ${t.message?.take(80)}")
                 if (!closed.get()) triggerFallback("HTTP $code ${t.javaClass.simpleName}")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                Log.i(TAG, "LiveSTT closed code=$code")
+                logCloud("LiveSTT closed code=$code reason=${reason.take(60)}")
                 if (!closed.get() && code != 1000) {
                     triggerFallback("closed $code")
                 }
@@ -137,7 +143,7 @@ class GeminiLiveSttClient(
             if (root.has("setupComplete")) {
                 mainHandler.removeCallbacks(setupTimeout)
                 ready.set(true)
-                Log.i(TAG, "LiveSTT setupComplete")
+                logCloud("LiveSTT setupComplete")
                 return
             }
             if (root.has("error") || root.has("goAway")) {
@@ -178,6 +184,7 @@ class GeminiLiveSttClient(
 
     private fun triggerFallback(reason: String) {
         if (closed.get() || !fallbackFired.compareAndSet(false, true)) return
+        logCloud("LiveSTT fallback: $reason")
         stop()
         onFallback(reason)
     }
@@ -188,7 +195,19 @@ class GeminiLiveSttClient(
         private const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16
-        private const val SETUP_TIMEOUT_MS = 2500L
+        private const val SETUP_TIMEOUT_MS = 5000L
+
+        /** Key-free, transcript-free diagnostic ring file so ColorOS logcat eviction never hides WS errors. */
+        internal fun logCloud(msg: String) {
+            Log.i(TAG, msg)
+            runCatching {
+                val dir = dev.afterbeep.TriageApp.instance.repository.dataDir
+                val f = java.io.File(dir, "cloud.log")
+                if (f.length() > 64_000) f.delete()
+                val ts = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())
+                f.appendText("$ts  $msg\n")
+            }
+        }
 
         internal val sharedClient: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(4, TimeUnit.SECONDS)

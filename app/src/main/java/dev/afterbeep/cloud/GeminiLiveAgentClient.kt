@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -71,7 +72,7 @@ class GeminiLiveAgentClient(
                     webSocket.close(1000, "closed")
                     return
                 }
-                Log.i(TAG, "LiveAgent connected (HTTP ${response.code})")
+                GeminiLiveSttClient.logCloud("LiveAgent connected HTTP ${response.code}")
                 webSocket.send(buildSetupPayload().toString())
             }
 
@@ -80,15 +81,20 @@ class GeminiLiveAgentClient(
                 handleServerMessage(webSocket, text)
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (closed.get()) return
+                handleServerMessage(webSocket, bytes.utf8())
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code
                 response?.close()
-                Log.w(TAG, "LiveAgent failure code=$code err=${t.javaClass.simpleName}")
+                GeminiLiveSttClient.logCloud("LiveAgent failure code=$code err=${t.javaClass.simpleName}: ${t.message?.take(80)}")
                 if (!closed.get()) triggerFallback("HTTP $code ${t.javaClass.simpleName}")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                Log.i(TAG, "LiveAgent closed code=$code")
+                GeminiLiveSttClient.logCloud("LiveAgent closed code=$code reason=${reason.take(60)}")
                 if (!closed.get() && code != 1000) {
                     triggerFallback("closed $code")
                 }
@@ -288,7 +294,7 @@ class GeminiLiveAgentClient(
             if (root.has("setupComplete")) {
                 mainHandler.removeCallbacks(setupTimeout)
                 ready.set(true)
-                Log.i(TAG, "LiveAgent setupComplete -> triggering opener")
+                GeminiLiveSttClient.logCloud("LiveAgent setupComplete -> triggering opener")
                 sendOpeningTurn(socket)
                 return
             }
@@ -443,6 +449,7 @@ class GeminiLiveAgentClient(
 
     private fun triggerFallback(reason: String) {
         if (closed.get() || !fallbackFired.compareAndSet(false, true)) return
+        GeminiLiveSttClient.logCloud("LiveAgent fallback: $reason")
         stop()
         onFallback(reason)
     }
@@ -453,7 +460,7 @@ class GeminiLiveAgentClient(
         private const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16
-        private const val SETUP_TIMEOUT_MS = 2500L
+        private const val SETUP_TIMEOUT_MS = 5000L
         val ALLOWED_CATEGORIES = setOf("Delivery", "Bank", "Appointment", "Spam", "Personal", "Other")
         val AVAILABLE_VOICES = listOf("Kore", "Puck", "Aoede", "Charon", "Fenrir")
     }
