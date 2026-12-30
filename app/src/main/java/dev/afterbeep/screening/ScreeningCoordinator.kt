@@ -343,8 +343,14 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
     fun toggleChimeIn() {
         val next = !_state.value.chimeInEnabled
         stopSyntheticRing()
+        if (next) {
+            clearDrainWait()
+            replies.cancelAndFlush()
+            silenceMonitor.disarm()
+        } else {
+            silenceMonitor.arm()
+        }
         bridge.setMicMuted(!next)
-        if (next) silenceMonitor.disarm() else silenceMonitor.arm()
         _state.update { it.copy(chimeInEnabled = next) }
         ScreeningService.updateNotification(app)
     }
@@ -540,6 +546,9 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 rt.isLooping = true
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    rt.volume = 1.0f
+                }
                 rt.play()
                 syntheticRingtone = rt
                 runCatching {

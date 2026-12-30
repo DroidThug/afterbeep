@@ -21,18 +21,17 @@ Branch: `feat/stage1-duplex-bridge`
 - [x] Verify `Screen call` pill renders above ColorOS 17 lock-screen dialer and hands off into Luma Veil `ScreeningActivity`
 - [ ] Final visual check of `34ee3e8` frosted pill positioning (`y = 46%` bottom locked / `y = 22%` top unlocked) on device
 
-## Phase 2 — Live Voicemail, Per-Contact Greetings & Screening Inbox
+## Phase 2 — Live Voicemail, Per-Contact Greetings & Screening Inbox (Complete)
 *Note: iOS-style Live Voicemail does not need a separate engine—persisting screened sessions (audio + transcript) into the Inbox unlocks it natively.*
-- [ ] **Dual-channel `StereoWave` recorder:** Record every screened call synced to the downlink capture clock (**Left = caller**, **Right = assistant uplink**)
-- [ ] **Save screened calls to Inbox:** Persist both the stereo WAV and the live transcript so you can watch captions live, tap **Answer Live** mid-message, or let the caller finish and review it in Inbox
-- [ ] **"Take a message" / Live Voicemail mode:** One-tap chip (or auto-screen option) that plays the opener and records passively without requiring manual follow-ups
-- [ ] **Per-contact & unknown-number greetings (opt-in):** Separate custom voicemail / screening openers for saved contacts vs. unknown numbers, unified across voicemail and live screening
-- [ ] **Dead-air `SilenceMonitor`:** Lightweight PCM-energy VAD (4.2 s silence → prompt caller; 2.5 s after final unanswered prompt → auto-hangup; paused 6 s while typing)
-- [ ] **Voice consistency / pre-rendered 48 kHz clips (if matching TTS voice):** Generate fixed prompts once mastered at 48 kHz while keeping a consistent voice with ad-hoc typed replies
-- [ ] **"Chime in" mic toggle:** `OP_CMD_MIC_MUTE` to briefly unmute the physical mic without ending screening
-- [ ] **Ear-Peek audio polish:** Default to speaker on live listen (or evaluate `USAGE_MEDIA` local downlink playback if ColorOS routing keeps needing manual toggling)
-- [ ] **Synthetic ring vibration check:** Verify/add vibration alongside the working synthetic ringtone on auto-screened calls
-- [ ] **Non-root wedged-HAL recovery hint:** Surface a quick tip (Airplane Mode 5 s → OFF) if `AudioOut_4D` ever detaches
+- [x] **Dual-channel `StereoWave` recorder:** Record every screened call synced to the downlink capture clock (**Left = caller**, **Right = assistant uplink**, 16 kHz stereo PCM16, 3:1 anti-aliased downsampling, atomic `.tmp` writes) (`490d58a`, `db6db70`)
+- [x] **Save screened calls to Inbox:** Persist both the stereo WAV and the live transcript with `Screened` / `Live VM` / `Voicemail` badges, stereo waveform, and collapsible transcript drawer (`490d58a`)
+- [x] **"Take a message" / Live Voicemail mode:** One-tap chip that stays passive, keeps recording + live captions running, and saves as `live_voicemail` (`490d58a`)
+- [x] **Per-contact & unknown-number greetings (opt-in):** Phone-number picker + manual entry, `contactClipsMetaJson`, `known_greeting.wav` / `unknown_greeting.wav` parity across live screening & offline voicemail, and `CallRouter` priority fix (`a5409e0`, `b8b35b5`, `94e4a4e`)
+- [x] **Dead-air `SilenceMonitor`:** 3-frame PCM-energy VAD (10 s silence → 1× prompt; 6 s unanswered → auto-hangup; 6 s post-speech hangup in Live VM; paused 6 s while typing and during Chime-in) (`a5409e0`, `6103df0`, `c793c84`, `b9cc9eb`)
+- [x] **"Chime in" mic toggle:** `OP_CMD_MIC_MUTE` switches to `MODE_IN_CALL` to unmute the physical mic without ending screening and flushes any playing greeting (`6103df0`, `b9cc9eb`)
+- [x] **Synthetic ring + vibration:** Looping `USAGE_RINGTONE` vibration (`VIBRATE` permission) + `rt.volume = 1.0f` alongside synthetic ringtone on auto-screened calls (`6103df0`, `c793c84`)
+- [x] **Non-root wedged-HAL recovery hint:** Airplane Mode 5 s → OFF tip under Engine card in Settings (`6103df0`)
+- [ ] *Optional polish:* Pre-rendered 48 kHz fixed clips (matching TTS voice) and Ear-Peek default-speaker / `USAGE_MEDIA` evaluation
 
 ## Phase 3 — "Triage" Rebrand & Main-App UI Unification
 *Keep `applicationId = "dev.afterbeep"` during iteration to avoid resetting permissions/data dirs; update visible brand & UI once Phases 1–2 are stable.*
