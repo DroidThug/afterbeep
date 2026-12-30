@@ -33,11 +33,12 @@ Branch: `feat/stage1-duplex-bridge`
 - [x] **Non-root wedged-HAL recovery hint:** Airplane Mode 5 s → OFF tip under Engine card in Settings (`6103df0`)
 - [ ] *Optional polish:* Pre-rendered 48 kHz fixed clips (matching TTS voice) and Ear-Peek default-speaker / `USAGE_MEDIA` evaluation
 
-## Phase 3 — "Triage" Rebrand & Main-App UI Unification
+## Phase 3 — "Triage" Rebrand & Main-App UI Unification (Complete)
 *Keep `applicationId = "dev.afterbeep"` during iteration to avoid resetting permissions/data dirs; update visible brand & UI once Phases 1–2 are stable.*
-- [ ] Rebrand visible `app_name` to **Triage**, update launcher icon, and rename dialer pill (`Triage` / `Screen call`)
-- [ ] **Inbox → Triage Log:** Unify with Luma Veil obsidian-glass theme (`#0B0C10`, `#43E5A0` cleared, `#FF8A4C` screened/1600, `#FF5470` blocked/140), filter pills (`All`, `Screened`, `Voicemail`, `Blocked`), transcript preview, and inline stereo replay
-- [ ] **Settings → Routing Tiers:** Group controls cleanly into *Ring Through*, *Screen Live*, and *Auto-Drop* instead of a flat toggle list, with a dedicated **Screening** menu (*Reply onset pad* / *Comfort noise floor* under *Advanced Audio*) and an optional **`FLAG_SECURE`** privacy toggle
+- [x] Rebrand visible `app_name` to **Triage**, update launcher icon to the **Triage Prism** mark (`ic_launcher_foreground.xml`), and keep the `"Screen call"` dialer pill (`0d81ba2`)
+- [x] **Inbox → Triage Log:** Unify with Luma Veil obsidian-glass theme (`#0B0C10`, Mint cleared/healthy, Amber `1600`, Coral screened, Crimson blocked), `All` + `Filter` dropdown menu, Archive toggle, 1-line transcript snippets, scrubbable dual-channel `StereoWaveform`, `Speaker / Earpiece` toggle, and tap-to-copy transcripts (`0d81ba2`, `1bbf81c`)
+- [x] **Settings → Rules:** Engine card demoted to **System & Security ›** (only conditional banner when offline/USB off), **Option A `Intercept`** tap-to-configure rows (`Answer after` + `Longest message` strictly inside the voicemail delay sheet), and **Screening & Audio ›** sub-screen (*Reply onset pad* / *Comfort noise floor* / *Block screenshots* under *Advanced Audio*) (`0d81ba2`, `1bbf81c`)
+- [ ] *Optional follow-ups:* Re-skin `SetupScreen.kt` to obsidian glass, write JSON-only `source: "blocked"` stubs from `Engine.java` on `AUTO_DECLINE`, and rename Quick Settings tile label (`Voicemail` → `Triage`)
 
 ## Phase 4 — Optional Cloud Intelligence (Strict Opt-In, Unknown/Spam Only)
 *Keep Known contacts 100% local/on-device. Only add cloud modes behind explicit opt-in + user-supplied API key.*

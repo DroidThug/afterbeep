@@ -37,10 +37,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Unarchive
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -95,6 +97,7 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
     val clipboard = LocalClipboardManager.current
 
     var filter by rememberSaveable { mutableStateOf(TriageFilter.All) }
+    var filterMenuOpen by remember { mutableStateOf(false) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var speakerOn by rememberSaveable { mutableStateOf(true) }
@@ -189,31 +192,82 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
 
             item {
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    TriageFilter.entries.forEach { f ->
-                        val cnt = when (f) {
-                            TriageFilter.All -> pool.size
-                            TriageFilter.Unread -> unreadCount
-                            TriageFilter.Screened -> pool.count { it.source == Voicemail.SOURCE_SCREENED || it.source == Voicemail.SOURCE_LIVE_VOICEMAIL }
-                            TriageFilter.Voicemail -> pool.count { it.source == Voicemail.SOURCE_VOICEMAIL }
-                            TriageFilter.Blocked -> blockedCount
+                    val allSel = filter == TriageFilter.All
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (allSel) Ab.Glass3 else Ab.Glass1)
+                            .border(1.dp, if (allSel) Ab.HairlineHi else Ab.Hairline, RoundedCornerShape(50))
+                            .clickable { filter = TriageFilter.All; expanded = null }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("All", style = MaterialTheme.typography.labelLarge, color = if (allSel) Ab.Text else Ab.Muted)
+                        if (pool.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("${pool.size}", style = MaterialTheme.typography.labelSmall, color = if (allSel) Ab.Text.copy(0.8f) else Ab.Faint)
                         }
-                        val sel = filter == f
+                    }
+
+                    Box {
+                        val subSel = filter != TriageFilter.All
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(if (sel) Ab.Glass3 else Ab.Glass1)
-                                .border(1.dp, if (sel) Ab.HairlineHi else Ab.Hairline, RoundedCornerShape(50))
-                                .clickable { filter = f; expanded = null }
+                                .background(if (subSel) Ab.Glass3 else Ab.Glass1)
+                                .border(1.dp, if (subSel) Ab.HairlineHi else Ab.Hairline, RoundedCornerShape(50))
+                                .clickable { filterMenuOpen = true }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(f.label, style = MaterialTheme.typography.labelLarge, color = if (sel) Ab.Text else Ab.Muted)
-                            if (cnt > 0) {
-                                Spacer(Modifier.width(5.dp))
-                                Text("$cnt", style = MaterialTheme.typography.labelSmall, color = if (sel) Ab.Text.copy(0.8f) else Ab.Faint)
+                            Icon(
+                                Icons.Rounded.FilterList,
+                                contentDescription = "Filter",
+                                tint = if (subSel) Ab.Text else Ab.Muted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (subSel) filter.label else "Filter",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (subSel) Ab.Text else Ab.Muted,
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = filterMenuOpen,
+                            onDismissRequest = { filterMenuOpen = false },
+                            containerColor = Color(0xFF161920),
+                        ) {
+                            TriageFilter.entries.filter { it != TriageFilter.All }.forEach { f ->
+                                val cnt = when (f) {
+                                    TriageFilter.Unread -> unreadCount
+                                    TriageFilter.Screened -> pool.count { it.source == Voicemail.SOURCE_SCREENED || it.source == Voicemail.SOURCE_LIVE_VOICEMAIL }
+                                    TriageFilter.Voicemail -> pool.count { it.source == Voicemail.SOURCE_VOICEMAIL }
+                                    TriageFilter.Blocked -> blockedCount
+                                    TriageFilter.All -> pool.size
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(f.label, style = MaterialTheme.typography.bodyMedium, color = Ab.Text, modifier = Modifier.weight(1f))
+                                            Spacer(Modifier.width(16.dp))
+                                            Text("$cnt", style = MaterialTheme.typography.labelSmall, color = Ab.Muted)
+                                        }
+                                    },
+                                    trailingIcon = if (filter == f) {
+                                        { Icon(Icons.Rounded.Check, null, tint = Ab.Text, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        filter = f
+                                        expanded = null
+                                        filterMenuOpen = false
+                                    },
+                                )
                             }
                         }
                     }
