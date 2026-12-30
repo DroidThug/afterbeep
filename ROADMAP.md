@@ -38,13 +38,14 @@ Branch: `feat/stage1-duplex-bridge`
 - [x] Rebrand visible `app_name` to **Triage**, update launcher icon to the **Triage Prism** mark (`ic_launcher_foreground.xml`), and keep the `"Screen call"` dialer pill (`0d81ba2`)
 - [x] **Inbox → Triage Log:** Unify with Luma Veil obsidian-glass theme (`#0B0C10`, Mint cleared/healthy, Amber `1600`, Coral screened, Crimson blocked), `All` + `Filter` dropdown menu, Archive toggle, 1-line transcript snippets, scrubbable dual-channel `StereoWaveform`, `Speaker / Earpiece` toggle, and tap-to-copy transcripts (`0d81ba2`, `1bbf81c`)
 - [x] **Settings → Rules:** Engine card demoted to **System & Security ›** (only conditional banner when offline/USB off), **Option A `Intercept`** tap-to-configure rows (`Answer after` + `Longest message` strictly inside the voicemail delay sheet), and **Screening & Audio ›** sub-screen (*Reply onset pad* / *Comfort noise floor* / *Block screenshots* under *Advanced Audio*) (`0d81ba2`, `1bbf81c`)
-- [ ] *Optional follow-ups:* Re-skin `SetupScreen.kt` to obsidian glass, write JSON-only `source: "blocked"` stubs from `Engine.java` on `AUTO_DECLINE`, and rename Quick Settings tile label (`Voicemail` → `Triage`)
+- [x] *Phase 3 follow-ups:* Re-skin `SetupScreen.kt` to obsidian glass, write JSON-only `source: "blocked"` stubs from `Engine.java` on `AUTO_DECLINE`, rename Quick Settings tile label (`Voicemail` → `Triage`), 1-tap `Allow` allowlist, complete **Triage** rebrand (`TriageApp` / `TriageTheme` / `triage-engine`), and **About & MIT License** (`3ee8e37`, `678c3ef`, `dc41335`)
 
 ## Phase 4 — Optional Cloud Intelligence (Strict Opt-In, Unknown/Spam Only)
 *Keep Known contacts 100% local/on-device. Only add cloud modes behind explicit opt-in + user-supplied API key.*
-- [ ] **Sharper live captions:** Optional `gemini-transcribe-live-1` WebSocket backend for noisy telephony audio & regional Indian languages (Hindi, Kannada, Telugu, Hinglish), plus optional on-device language selector
-- [ ] **Dynamic quick-reply chips + Inbox TL;DR:** Optional `gemini-3.5-flash-lite` to mutate the 3 quick-reply chips mid-call and generate 1-line post-call summaries/tags
-- [ ] **Autonomous AI Receptionist mode:** Optional `gemini-4-live` (`BidiGenerateContent`) handling unknown/spam calls end-to-end with `hangup()` and `ring_user_urgent()` tool calls
+- [x] **Dynamic quick-reply chips + Inbox TL;DR:** Encrypted BYO key (`CloudKeyStore`) + `gemini-3.5-flash-lite` REST client with `<untrusted_caller_speech>` delimiters, OTP/digit redaction, `Unknown callers only` risk sheet, and `Test key` auto-save (`e6f04ee`, `77d508b`) — verified on device
+- [x] **OS-native offline multilingual STT + ICU romanization:** Android 14+ `en-IN`/`hi-IN`/`kn-IN`/`te-IN` detection with automatic `en-IN` fallback, `IndicTransliterator`, and `2.5 s` partial timeout (`60937e5`)
+- [x] **Sharper live captions (`gemini-transcribe-live-1`):** Optional OkHttp WebSocket STT reusing `IndicTransliterator` with automatic fallback to local `LiveTranscriber`, 100 ms batching, binary `ByteString` frame support, and `cloud.log` (`1c9382e`, `6522757`, `9bb583f`) — *pending on-device test*
+- [x] **Autonomous AI Receptionist mode (`gemini-4-live`):** Native audio `BidiGenerateContent` with `ring_user_urgent`, `take_message`, `hang_up(summary, category)`, continuous 2× upsampler, native barge-in, 75 s cap, whisper `sendGuidance()`, `toolCallCancellation`, and 5-voice picker (`1c9382e`, `6522757`, `6725d91`, `9bb583f`) — *pending on-device test*
 
 ## Housekeeping
 - [ ] Migrate deprecated GitHub Actions (`actions/checkout@v4`, `setup-java@v4`, `upload-artifact@v4`) to clear Node 20 deprecation warnings

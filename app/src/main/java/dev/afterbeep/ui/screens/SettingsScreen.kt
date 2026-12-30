@@ -949,7 +949,8 @@ private fun AboutLicenseSubscreen(onBack: () -> Unit) {
                 """
                 MIT License
 
-                Copyright (c) 2026 Vivek Agarwal
+                Copyright (c) 2026 Sai Vishal (DroidThug)
+                Copyright (c) 2026 Vivek Agarwal (original Afterbeep)
 
                 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -962,10 +963,12 @@ private fun AboutLicenseSubscreen(onBack: () -> Unit) {
             )
         }
 
-        SectionLabel("Open-Source Libraries", modifier = Modifier.padding(top = 4.dp))
+        SectionLabel("Third-Party Notices", modifier = Modifier.padding(top = 4.dp))
         GlassGroup(padding = 16.dp) {
             Text(
-                "• libadb-android (Apache-2.0 / GPL-3.0)\n" +
+                "• Afterbeep — upstream base by Vivek Agarwal (MIT)\n" +
+                    "• libadb-android (Apache-2.0 / GPL-3.0)\n" +
+                    "• OkHttp (Apache-2.0)\n" +
                     "• Bouncy Castle (MIT)\n" +
                     "• Conscrypt (Apache-2.0)\n" +
                     "• AndroidX & Jetpack Compose (Apache-2.0)",

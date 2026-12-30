@@ -1,4 +1,4 @@
-# Contributing to Afterbeep
+# Contributing to Triage
 
 Thanks for helping! The most valuable contributions right now:
 
@@ -18,8 +18,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - JDK 17+, Android SDK platform `android-37.2`.
 - UI is Jetpack Compose (Material 3, custom dark theme in `ui/theme`).
 - The engine (`engine/Engine.java`) is plain Java started by `app_process` as the shell user — it can't use
-  Android `Context` APIs normally and talks to the app only through files in the app's external files dir and
-  explicit broadcasts. Keep it dependency-free.
+  Android `Context` APIs normally and talks to the app through files in the app's external files dir, explicit
+  broadcasts, and the authenticated `127.0.0.1` loopback TCP duplex bridge (`engine/bridge/`). Keep it dependency-free.
 - Anything that touches call audio must preserve both privacy rules: the caller never hears the user's mic, and
   nobody near the phone hears the caller. Test with a real call.
 - Never play audio on a test phone outside a call without warning the person holding it.

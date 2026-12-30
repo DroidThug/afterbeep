@@ -99,7 +99,7 @@ flowchart LR
   - `OP_UPLINK_DRAINED` fired cleanly on every utterance (`pendingMs=0` on normal end; real remaining `pendingMs=100, 120, 138, 158` on barge-in flushes).
   - **Zero `DEAD_OBJECT (-6)` errors** across all 7 calls.
 - **Controls verified:** Live transcription in left-aligned bubbles, **Takeover** (`Answer Live`), **Ear-Peek** (`Listen In`), **Hang Up**, synthetic ringtone on auto-screened calls, and lock-screen **`Screen call` pill** rendering above ColorOS's dialer.
-- **Idle thermal / compute:** `afterbeep-engine` `0.0%` CPU idle, `dev.afterbeep` `0%` GPU idle, battery `35.9 °C`, skin `36.5 °C`, CPU `38.1–39.6 °C`.
+- **Idle thermal / compute:** `afterbeep-engine` *(renamed to `triage-engine` in Phase 3)* `0.0%` CPU idle, `dev.afterbeep` `0%` GPU idle, battery `35.9 °C`, skin `36.5 °C`, CPU `38.1–39.6 °C`.
 
 ## Phase 1 Commit Ledger
 
@@ -148,5 +148,5 @@ flowchart LR
 ## Operational Notes
 
 - Installing an updated APK updates only the app process — tap **Restart** on the Engine card in Settings to reload the `uid 2000` daemon and run provisioning.
-- If `manualScreenOffer` is enabled in Settings, the toggle label is **“Show ‘Screen call’ button when ringing”** under **Settings → Live Screening (Beta)**.
-- For background/testing builds on this Mac (no local JDK/Android SDK), compile verification runs on GitHub Actions (`DroidThug/afterbeep`, branch `feat/stage1-duplex-bridge`).
+- If `manualScreenOffer` is enabled in Settings, the Phase 1 toggle label was **“Show ‘Screen call’ button when ringing”** under **Settings → Live Screening (Beta)** *(moved to **Rules → Manual "Screen call" pill** in Phase 3)*.
+- For background/testing builds on this Mac (no local JDK/Android SDK), compile verification runs on GitHub Actions (`DroidThug/triage`, branch `feat/stage1-duplex-bridge`).
