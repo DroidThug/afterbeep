@@ -221,6 +221,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
 
     private fun onCallAnswered() {
         val cur = _state.value
+        val settings = repo.settings.state.value
         _state.update { it.copy(phase = ScreeningPhase.GREETING) }
         recorderRef.getAndSet(
             StereoWaveRecorder(
@@ -238,7 +239,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 _state.update { it.copy(partialText = partial) }
                 if (partial.isNotBlank()) {
                     partialTimeoutJob = scope.launch {
-                        delay(4_000)
+                        delay(2_500)
                         commitPendingPartial(refreshChips = true)
                     }
                 }
@@ -261,6 +262,8 @@ class ScreeningCoordinator(private val app: TriageApp) {
             onCommitPartial = {
                 commitPendingPartial(refreshChips = _state.value.active && !_state.value.liveVoicemailMode)
             },
+            multilingualEnabled = settings.multilingualLocalStt,
+            romanizeEnabled = settings.romanizeLocalTranscript,
         )
         transcriber = tr
         tr.start()
@@ -273,7 +276,6 @@ class ScreeningCoordinator(private val app: TriageApp) {
         }
 
         // Opener resolution: per-contact clip -> opt-in known/unknown text -> screening_opener.wav -> default text
-        val settings = repo.settings.state.value
         val tail = CallRouter.digitsTail(cur.callerNumber)
         val contactClipFile = runCatching {
             if (tail.isEmpty()) null

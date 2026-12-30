@@ -502,6 +502,14 @@ private fun ScreeningAudioSubscreen(
             ToggleRow("Tag TRAI 1600- calls", "Badge bank & service calls in Triage", s.tagTrai1600, Ab.Amber) { v ->
                 onUpdate { it.copy(tagTrai1600 = v) }
             }
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow("Multilingual captions", "Offline en-IN, hi-IN, kn-IN, te-IN (Android 14+)", s.multilingualLocalStt, Ab.Text) { v ->
+                onUpdate { it.copy(multilingualLocalStt = v) }
+            }
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow("Romanize Indic captions", "Show native scripts in Latin letters (e.g. namaste)", s.romanizeLocalTranscript, Ab.Text) { v ->
+                onUpdate { it.copy(romanizeLocalTranscript = v) }
+            }
         }
 
         SectionLabel("Permissions", modifier = Modifier.padding(top = 6.dp))

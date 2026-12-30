@@ -60,6 +60,10 @@ data class AppSettings(
     val boostSyntheticRing: Boolean = false,
     /** Opt-in: block screenshots & hide live screening screen from recents (FLAG_SECURE). */
     val flagSecureScreening: Boolean = false,
+    /** OS-native Android 14+ offline language detection (en-IN, hi-IN, kn-IN, te-IN). */
+    val multilingualLocalStt: Boolean = true,
+    /** Offline ICU romanization for Indic scripts (e.g., Devanagari/Kannada/Telugu -> Latin). */
+    val romanizeLocalTranscript: Boolean = true,
     /** Opt-in: Phase 4 BYO-key Gemini intelligence (strictly OFF by default). */
     val cloudIntelligenceEnabled: Boolean = false,
     val cloudDynamicChips: Boolean = true,
@@ -116,6 +120,8 @@ class SettingsStore(ctx: Context) {
         deadAirHangupSeconds = prefs.getInt("deadAirHangupSeconds", 6).coerceIn(3, 20),
         boostSyntheticRing = prefs.getBoolean("boostSyntheticRing", false),
         flagSecureScreening = prefs.getBoolean("flagSecureScreening", false),
+        multilingualLocalStt = prefs.getBoolean("multilingualLocalStt", true),
+        romanizeLocalTranscript = prefs.getBoolean("romanizeLocalTranscript", true),
         cloudIntelligenceEnabled = prefs.getBoolean("cloudIntelligenceEnabled", false),
         cloudDynamicChips = prefs.getBoolean("cloudDynamicChips", true),
         cloudInboxSummary = prefs.getBoolean("cloudInboxSummary", true),
@@ -159,6 +165,8 @@ class SettingsStore(ctx: Context) {
             .putInt("deadAirHangupSeconds", s.deadAirHangupSeconds)
             .putBoolean("boostSyntheticRing", s.boostSyntheticRing)
             .putBoolean("flagSecureScreening", s.flagSecureScreening)
+            .putBoolean("multilingualLocalStt", s.multilingualLocalStt)
+            .putBoolean("romanizeLocalTranscript", s.romanizeLocalTranscript)
             .putBoolean("cloudIntelligenceEnabled", s.cloudIntelligenceEnabled)
             .putBoolean("cloudDynamicChips", s.cloudDynamicChips)
             .putBoolean("cloudInboxSummary", s.cloudInboxSummary)

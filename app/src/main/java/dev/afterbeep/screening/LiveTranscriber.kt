@@ -31,6 +31,8 @@ class LiveTranscriber(
     private val onFinal: (String) -> Unit,
     private val onFirstSpeech: () -> Unit,
     private val onCommitPartial: () -> Unit = {},
+    private val multilingualEnabled: Boolean = true,
+    private val romanizeEnabled: Boolean = true,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
@@ -44,6 +46,7 @@ class LiveTranscriber(
     @Volatile private var pipeOut: OutputStream? = null
     @Volatile private var writerThread: Thread? = null
     private var consecutiveErrors = 0
+    @Volatile private var fellBackToEnglish = false
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -118,11 +121,12 @@ class LiveTranscriber(
                 override fun onEndOfSpeech() {}
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    val text = partialResults
+                    val rawText = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
                         ?.trim()
                         .orEmpty()
+                    val text = if (romanizeEnabled) IndicTransliterator.romanizeIfIndic(rawText) else rawText
                     if (text.isNotEmpty()) {
                         consecutiveErrors = 0
                         if (text.length >= 2 && speechSeen.compareAndSet(false, true)) onFirstSpeech()
@@ -131,11 +135,12 @@ class LiveTranscriber(
                 }
 
                 override fun onResults(results: Bundle?) {
-                    val text = results
+                    val rawText = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
                         ?.trim()
                         .orEmpty()
+                    val text = if (romanizeEnabled) IndicTransliterator.romanizeIfIndic(rawText) else rawText
                     if (text.isNotEmpty()) {
                         consecutiveErrors = 0
                         if (text.length >= 2 && speechSeen.compareAndSet(false, true)) onFirstSpeech()
@@ -151,9 +156,17 @@ class LiveTranscriber(
                     } else {
                         onPartial("")
                     }
-                    val fatal = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
-                        error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                    val langUnavailable = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                         error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                    if (langUnavailable && multilingualEnabled && !fellBackToEnglish &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    ) {
+                        fellBackToEnglish = true
+                        Log.w(TAG, "Multilingual offline pack unavailable (err=$error) -> falling back to plain en-IN")
+                        if (running.get()) mainHandler.postDelayed({ startSessionLocked() }, 150)
+                        return
+                    }
+                    val fatal = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || langUnavailable
                     if (fatal) {
                         Log.w(TAG, "SpeechRecognizer fatal error=$error (check RECORD_AUDIO permission / en-IN pack)")
                         stop()
@@ -174,6 +187,15 @@ class LiveTranscriber(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    multilingualEnabled && !fellBackToEnglish
+                ) {
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                    putStringArrayListExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                        arrayListOf("en-IN", "hi-IN", "kn-IN", "te-IN"),
+                    )
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipeRead)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
