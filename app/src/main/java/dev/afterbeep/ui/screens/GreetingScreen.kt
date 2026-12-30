@@ -331,7 +331,7 @@ fun GreetingScreen(vm: MainViewModel) {
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BeepButton(
-                        if (info.generating) "Creating…" else "Generate voice",
+                        if (info.generating) "Creating…" else "Generate",
                         enabled = !info.generating && contactText.isNotBlank(),
                     ) {
                         vm.generateContactClip(selectedTail, selectedName.ifBlank { selectedTail }, contactText)

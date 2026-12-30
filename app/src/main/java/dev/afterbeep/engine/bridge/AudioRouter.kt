@@ -42,6 +42,7 @@ class OnePlusQualcommAudioRouter(
 
     private val modeToken = Binder()
     @Volatile private var micMutedRequested = true
+    @Volatile private var rxMutedRequested = true
 
     companion object {
         private const val PKG_SHELL = "com.android.shell"
@@ -80,6 +81,7 @@ class OnePlusQualcommAudioRouter(
         val useCallScreeningMode = cfg?.optBoolean("useCallScreeningMode", true) ?: true
         val targetMode = if (useCallScreeningMode) MODE_CALL_SCREENING else MODE_IN_CALL
         micMutedRequested = muteMic
+        rxMutedRequested = effectiveSilence
         callAudio("setMicrophoneMute", muteMic)
         callAudio("setMode", targetMode)
         log("enterScreeningMode: silenceLocal=$effectiveSilence (arg=$silenceLocal) muteMic=$muteMic targetMode=$targetMode")
@@ -102,13 +104,15 @@ class OnePlusQualcommAudioRouter(
     }.getOrNull()
 
     override fun setLocalRxMuted(muted: Boolean, saved: SavedAudioState) {
+        rxMutedRequested = muted
         if (muted) {
             callAudio("setStreamVolume", STREAM_VOICE_CALL, 0, 0)
             callAudio("adjustStreamVolume", STREAM_VOICE_CALL, ADJUST_MUTE, 0)
             VC_DOWNLINK_MUTE_ON.forEach(::setAudioParam)
             setAudioParam(DEVICE_RX_MUTE_ON)
             val useCallScreeningMode = readConfig()?.optBoolean("useCallScreeningMode", true) ?: true
-            if (useCallScreeningMode) callAudio("setMode", MODE_CALL_SCREENING)
+            // Keep MODE_IN_CALL while Chime-in is active so ColorOS 17 doesn't gate the physical mic
+            if (useCallScreeningMode && micMutedRequested) callAudio("setMode", MODE_CALL_SCREENING)
         } else {
             // ColorOS 17 keeps the earpiece silent in MODE_CALL_SCREENING even with RX unmuted;
             // switch to MODE_IN_CALL and re-assert requested mic mute (some OEM HALs clear it on mode change).
@@ -124,8 +128,17 @@ class OnePlusQualcommAudioRouter(
 
     override fun setMicMuted(muted: Boolean) {
         micMutedRequested = muted
-        callAudio("setMicrophoneMute", muted)
-        log("setMicMuted: muted=$muted")
+        if (!muted) {
+            // ColorOS 17 blocks physical mic uplink in MODE_CALL_SCREENING; switch to MODE_IN_CALL
+            // so Chime-in transmits live without ending the screening session.
+            callAudio("setMode", MODE_IN_CALL)
+            callAudio("setMicrophoneMute", false)
+        } else {
+            callAudio("setMicrophoneMute", true)
+            val useCallScreeningMode = readConfig()?.optBoolean("useCallScreeningMode", true) ?: true
+            if (useCallScreeningMode && rxMutedRequested) callAudio("setMode", MODE_CALL_SCREENING)
+        }
+        log("setMicMuted: muted=$muted mode=${callAudio("getMode")} micMuted=${callAudio("isMicrophoneMuted")}")
     }
 
     override fun comfortNoiseLsb(): Int =

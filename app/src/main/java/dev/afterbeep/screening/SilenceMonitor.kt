@@ -15,9 +15,9 @@ import kotlin.math.sqrt
  *  - Call [pauseForTyping] whenever the user types in the reply box to hold off for 6 s.
  */
 class SilenceMonitor(
-    private val firstSilenceMs: Long = 4_200L,
-    private val hangupSilenceMs: Long = 2_500L,
-    private val voicemailEndSilenceMs: Long = 5_000L,
+    private val firstSilenceMs: Long = 10_000L,
+    private val hangupSilenceMs: Long = 6_000L,
+    private val voicemailEndSilenceMs: Long = 6_000L,
     private val speechRmsThreshold: Double = 700.0,
     private val minSpeechFrames: Int = 3,
 ) {
@@ -102,10 +102,6 @@ class SilenceMonitor(
                 if (consecutiveSpeechFrames >= minSpeechFrames) {
                     sawCallerSpeech = true
                     lastVoiceAtMs = nowMs
-                    // Caller answered our prompt — reset prompt flag so future pauses behave naturally
-                    if (promptSent && !liveVoicemailMode) {
-                        promptSent = false
-                    }
                     return Action.NONE
                 }
             } else {
