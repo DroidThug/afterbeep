@@ -103,6 +103,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${vm.number}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    /** 1-tap Allow from a Blocked card: persists the number tail into the ring-through allowlist. */
+    fun allowNumber(vm: Voicemail) {
+        val tail = dev.afterbeep.engine.routing.CallRouter.digitsTail(vm.number)
+        if (tail.length < 7) return
+        updateSettings { s ->
+            val arr = runCatching { org.json.JSONArray(s.allowlistNumbersJson) }.getOrDefault(org.json.JSONArray())
+            val exists = (0 until arr.length()).any {
+                dev.afterbeep.engine.routing.CallRouter.digitsTail(arr.optString(it)) == tail
+            }
+            if (!exists) arr.put(tail)
+            s.copy(allowlistNumbersJson = arr.toString())
+        }
+        _toast.value = "Allowed ${vm.displayName} — future calls ring through"
+    }
+
     fun consumeToast() { _toast.value = null }
 
     // ---- settings

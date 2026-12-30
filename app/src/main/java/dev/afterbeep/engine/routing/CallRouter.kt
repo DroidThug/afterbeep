@@ -40,14 +40,15 @@ object CallRouter {
         val isKnown = isInList(cfg.optJSONArray("knownNumbers"), tail)
         val is1600 = cfg.optBoolean("tagTrai1600", false) && isTrai1600Service(digits)
 
-        // 1. Optional TRAI 140- telemarketing auto-decline (OFF by default)
-        if (cfg.optBoolean("autoDeclineTrai140", false) && isTrai140Spam(digits)) {
-            return CallRouteDecision(CallRouteAction.AUTO_DECLINE, "trai_140_spam", isKnownContact = isKnown)
-        }
-
-        // 2. Ring-through allowlist (e.g., starred / favourite contacts)
+        // 1. Ring-through allowlist (starred contacts + 1-tap Allowed numbers)
+        // Checked before AUTO_DECLINE so explicitly allowing a blocked number always lets it ring through.
         if (isInList(cfg.optJSONArray("ringThrough"), tail)) {
             return CallRouteDecision(CallRouteAction.RING_THROUGH, "ring_through", isKnownContact = isKnown)
+        }
+
+        // 2. Optional TRAI 140- telemarketing auto-decline (OFF by default)
+        if (cfg.optBoolean("autoDeclineTrai140", false) && isTrai140Spam(digits)) {
+            return CallRouteDecision(CallRouteAction.AUTO_DECLINE, "trai_140_spam", isKnownContact = isKnown)
         }
 
         // 3. Explicit per-contact live-screen list (works for specific saved contacts)

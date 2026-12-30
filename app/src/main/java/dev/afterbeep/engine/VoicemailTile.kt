@@ -12,8 +12,8 @@ import dev.afterbeep.R
 import dev.afterbeep.ui.MainActivity
 
 /**
- * Quick Settings tile — the top of the pull-down, above every notification: "Voicemail · On/Off".
- * Lit when the engine is answering calls, dim when it isn't. Tap opens Afterbeep (and starts it if off).
+ * Quick Settings tile — the top of the pull-down, above every notification: "Triage · On/Off".
+ * Lit when the engine is answering calls, dim when it isn't. Tap opens Triage (and starts it if off).
  */
 class VoicemailTile : TileService() {
 
@@ -38,7 +38,7 @@ class VoicemailTile : TileService() {
         val s = app.repository.settings.state.value
         val on = st.running && s.enabled
         tile.state = if (on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "Voicemail"
+        tile.label = "Triage"
         tile.subtitle = when {
             on && st.state in setOf("answering", "greeting", "recording") -> "Taking a message"
             on && st.state == "ringing" -> "Incoming call"

@@ -43,6 +43,8 @@ data class AppSettings(
     val unknownGreetingText: String = "",
     /** JSON array of specific saved-contact numbers to auto-screen even when liveScreenKnown is off. */
     val liveScreenContactsJson: String = "[]",
+    /** JSON array of explicitly allowed number tails (e.g. via 1-tap Allow on Blocked cards). */
+    val allowlistNumbersJson: String = "[]",
     /** JSON object mapping 10-digit number tail -> custom clip filename under clips/. */
     val contactClipsJson: String = "{}",
     /** Rich metadata per contact clip: tail -> { file, name, script, updatedAt }. */
@@ -98,6 +100,7 @@ class SettingsStore(ctx: Context) {
         knownGreetingText = prefs.getString("knownGreetingText", "") ?: "",
         unknownGreetingText = prefs.getString("unknownGreetingText", "") ?: "",
         liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
+        allowlistNumbersJson = prefs.getString("allowlistNumbersJson", "[]") ?: "[]",
         contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
         contactClipsMetaJson = prefs.getString("contactClipsMetaJson", "{}") ?: "{}",
         unknownVoicemail = prefs.getBoolean("unknownVoicemail", prefs.getBoolean("enabled", true)),
@@ -136,6 +139,7 @@ class SettingsStore(ctx: Context) {
             .putString("knownGreetingText", s.knownGreetingText)
             .putString("unknownGreetingText", s.unknownGreetingText)
             .putString("liveScreenContactsJson", s.liveScreenContactsJson)
+            .putString("allowlistNumbersJson", s.allowlistNumbersJson)
             .putString("contactClipsJson", s.contactClipsJson)
             .putString("contactClipsMetaJson", s.contactClipsMetaJson)
             .putBoolean("unknownVoicemail", s.unknownVoicemail)

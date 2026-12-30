@@ -291,6 +291,7 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
                         onSpeed = vm.player::cycleSpeed,
                         onCopyLine = { txt -> clipboard.setText(AnnotatedString(txt)) },
                         onCall = { vm.callBack(m) },
+                        onAllow = { vm.allowNumber(m) },
                         onArchive = { vm.archive(m, !m.archived); expanded = null },
                         onDelete = { vm.delete(m); expanded = null },
                     )
@@ -324,6 +325,7 @@ private fun TriageCard(
     onSpeed: () -> Unit,
     onCopyLine: (String) -> Unit,
     onCall: () -> Unit,
+    onAllow: () -> Unit,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -425,7 +427,8 @@ private fun TriageCard(
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CardAction("Call back", Ab.Mint, Modifier.weight(1f), enabled = m.number.isNotBlank(), onClick = onCall)
+                        CardAction("Allow", Ab.Mint, Modifier.weight(1f), enabled = m.number.isNotBlank(), onClick = onAllow)
+                        CardAction("Call back", Ab.Text, Modifier.weight(1f), enabled = m.number.isNotBlank(), onClick = onCall)
                         CardAction("Delete", Ab.Red, Modifier.weight(1f), onClick = onDelete)
                     }
                 } else {

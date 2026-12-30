@@ -72,7 +72,7 @@
         <service
             android:name=".ui.ScreenPillAccessibilityService"
             android:exported="true"
-            android:label="Afterbeep Screen Call Button"
+            android:label="Triage Screen Call Button"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -95,7 +95,7 @@
             android:name=".engine.VoicemailTile"
             android:exported="true"
             android:icon="@drawable/ic_stat_beep"
-            android:label="Voicemail"
+            android:label="Triage"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
