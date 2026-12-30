@@ -629,6 +629,24 @@ private fun ScreeningAudioSubscreen(
                         onUpdate { it.copy(cloudInboxSummary = v) }
                     }
                     HorizontalDivider(color = Ab.Hairline)
+                    ToggleRow(
+                        "Live cloud captions",
+                        "gemini-transcribe-live-1 · auto-fallback to local",
+                        s.cloudLiveSttEnabled,
+                        Ab.Text,
+                    ) { v ->
+                        onUpdate { it.copy(cloudLiveSttEnabled = v) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ToggleRow(
+                        "Autonomous AI receptionist",
+                        "gemini-4-live · native audio with urgent ring & spam drop",
+                        s.cloudAutonomousEnabled,
+                        Ab.Coral,
+                    ) { v ->
+                        onUpdate { it.copy(cloudAutonomousEnabled = v) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
                     Row(
                         Modifier
                             .fillMaxWidth()

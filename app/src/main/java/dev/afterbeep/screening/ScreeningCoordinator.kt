@@ -10,6 +10,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import dev.afterbeep.TriageApp
 import dev.afterbeep.cloud.CloudKeyStore
+import dev.afterbeep.cloud.GeminiLiveAgentClient
+import dev.afterbeep.cloud.GeminiLiveSttClient
 import dev.afterbeep.cloud.GeminiTextClient
 import dev.afterbeep.data.AppSettings
 import dev.afterbeep.data.Voicemail
@@ -56,6 +58,7 @@ data class ScreeningUiState(
     val chimeInEnabled: Boolean = false,
     val syntheticRinging: Boolean = false,
     val liveVoicemailMode: Boolean = false,
+    val autonomousActive: Boolean = false,
     val chips: List<QuickReplyChip> = emptyList(),
 ) {
     val displayName: String get() = callerName ?: callerNumber.ifBlank { "Unknown caller" }
@@ -89,6 +92,9 @@ class ScreeningCoordinator(private val app: TriageApp) {
     val cloudKeyStore = CloudKeyStore(app)
     private val geminiClient = GeminiTextClient()
     @Volatile private var chipJob: Job? = null
+    @Volatile private var liveSttClient: GeminiLiveSttClient? = null
+    @Volatile private var liveAgentClient: GeminiLiveAgentClient? = null
+    @Volatile private var agentSummaryOverride: String? = null
 
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
@@ -158,8 +164,16 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 recorderRef.get()?.onDownlink16k(pcm, detectSpeech = gateOpen)
                 // Gate echo/sidetone until both PCM streaming finishes AND OP_UPLINK_DRAINED confirms HAL drain
                 if (gateOpen) {
-                    transcriber?.feedPcm(pcm)
-                    handleSilenceAction(silenceMonitor.onDownlinkPcm(pcm, _state.value.liveVoicemailMode))
+                    val agent = liveAgentClient
+                    val cloudStt = liveSttClient
+                    when {
+                        agent != null -> agent.feedPcm(pcm)
+                        cloudStt != null -> cloudStt.feedPcm(pcm)
+                        else -> transcriber?.feedPcm(pcm)
+                    }
+                    if (agent == null) {
+                        handleSilenceAction(silenceMonitor.onDownlinkPcm(pcm, _state.value.liveVoicemailMode))
+                    }
                 }
             }
         }
@@ -231,6 +245,134 @@ class ScreeningCoordinator(private val app: TriageApp) {
             )
         )?.discard()
         silenceMonitor.reset()
+        stopCloudSockets()
+        agentSummaryOverride = null
+        val isKnown = cur.callerName != null
+        val allowCloud = settings.cloudIntelligenceEnabled &&
+            cloudKeyStore.hasKey() &&
+            (!settings.cloudUnknownOnly || !isKnown)
+
+        ScreeningService.updateNotification(app)
+        launchScreeningSheet()
+        // ColorOS InCallActivity re-fronts itself on RINGING -> ACTIVE; re-fire once after ~450 ms to stay on top
+        scope.launch {
+            delay(450)
+            if (_state.value.active) launchScreeningSheet()
+        }
+
+        // Batch 3: Opt-in Autonomous AI Receptionist (gemini-4-live native audio)
+        if (allowCloud && settings.cloudAutonomousEnabled) {
+            val apiKey = cloudKeyStore.get()
+            if (apiKey != null) {
+                _state.update { it.copy(autonomousActive = true, phase = ScreeningPhase.LISTENING) }
+                val agent = GeminiLiveAgentClient(
+                    apiKey = apiKey,
+                    romanizeEnabled = settings.romanizeLocalTranscript,
+                    isTrai1600 = cur.isTrai1600,
+                    onCallerTranscript = { text, isFinal ->
+                        if (isFinal) {
+                            _state.update {
+                                it.copy(
+                                    transcript = it.transcript + TranscriptLine(fromCaller = true, text = text),
+                                    partialText = "",
+                                )
+                            }
+                            ScreeningService.updateNotification(app)
+                        } else {
+                            _state.update { it.copy(partialText = text) }
+                        }
+                    },
+                    onAssistantTranscript = { text ->
+                        _state.update {
+                            it.copy(
+                                transcript = it.transcript + TranscriptLine(fromCaller = false, text = text),
+                            )
+                        }
+                    },
+                    onAudioChunk24k = { pcm24k ->
+                        if (_state.value.active && !_state.value.chimeInEnabled) {
+                            _state.update { it.copy(phase = ScreeningPhase.SPEAKING) }
+                            replies.enqueueLiveAudio24k(pcm24k, bridge.currentEpoch)
+                        }
+                    },
+                    onBargeInInterrupt = {
+                        clearDrainWait()
+                        replies.cancelAndFlush()
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                    },
+                    onRingUrgent = { reason ->
+                        android.util.Log.i("Triage", "LiveAgent tool: ring_user_urgent ($reason)")
+                        startSyntheticRing()
+                    },
+                    onTakeMessage = {
+                        android.util.Log.i("Triage", "LiveAgent tool: take_message")
+                        _state.update { it.copy(liveVoicemailMode = true) }
+                    },
+                    onHangUp = { summary ->
+                        android.util.Log.i("Triage", "LiveAgent tool: hang_up")
+                        if (summary.isNotBlank()) agentSummaryOverride = summary
+                        hangup()
+                    },
+                    onFallback = { reason ->
+                        android.util.Log.w("Triage", "LiveAgent fallback to local screening: $reason")
+                        liveAgentClient = null
+                        if (_state.value.active) {
+                            _state.update { it.copy(autonomousActive = false) }
+                            startLocalSttAndOpener(cur, settings, isKnown)
+                        }
+                    },
+                )
+                liveAgentClient = agent
+                agent.start()
+                return
+            }
+        }
+
+        // Part B: Opt-in WebSocket Live STT (gemini-transcribe-live-1) with automatic fallback to local
+        if (allowCloud && settings.cloudLiveSttEnabled) {
+            val apiKey = cloudKeyStore.get()
+            if (apiKey != null) {
+                val stt = GeminiLiveSttClient(
+                    apiKey = apiKey,
+                    romanizeEnabled = settings.romanizeLocalTranscript,
+                    onPartial = { partial ->
+                        partialTimeoutJob?.cancel()
+                        _state.update { it.copy(partialText = partial) }
+                    },
+                    onFinal = { text ->
+                        partialTimeoutJob?.cancel()
+                        _state.update {
+                            it.copy(
+                                transcript = it.transcript + TranscriptLine(fromCaller = true, text = text),
+                                partialText = "",
+                            )
+                        }
+                        ScreeningService.updateNotification(app)
+                        maybeRefreshDynamicChips()
+                    },
+                    onFirstSpeech = { startSyntheticRing() },
+                    onFallback = { reason ->
+                        android.util.Log.w("Triage", "LiveSTT fallback to local SpeechRecognizer: $reason")
+                        liveSttClient = null
+                        if (_state.value.active) startLocalTranscriber(settings)
+                    },
+                )
+                liveSttClient = stt
+                stt.start()
+                playScreeningOpener(cur, settings, isKnown)
+                return
+            }
+        }
+
+        startLocalSttAndOpener(cur, settings, isKnown)
+    }
+
+    private fun startLocalSttAndOpener(cur: ScreeningUiState, settings: AppSettings, isKnown: Boolean) {
+        startLocalTranscriber(settings)
+        playScreeningOpener(cur, settings, isKnown)
+    }
+
+    private fun startLocalTranscriber(settings: AppSettings) {
         transcriber?.stop()
         val tr = LiveTranscriber(
             ctx = app,
@@ -267,14 +409,9 @@ class ScreeningCoordinator(private val app: TriageApp) {
         )
         transcriber = tr
         tr.start()
-        ScreeningService.updateNotification(app)
-        launchScreeningSheet()
-        // ColorOS InCallActivity re-fronts itself on RINGING -> ACTIVE; re-fire once after ~450 ms to stay on top
-        scope.launch {
-            delay(450)
-            if (_state.value.active) launchScreeningSheet()
-        }
+    }
 
+    private fun playScreeningOpener(cur: ScreeningUiState, settings: AppSettings, isKnown: Boolean) {
         // Opener resolution: per-contact clip -> opt-in known/unknown text -> screening_opener.wav -> default text
         val tail = CallRouter.digitsTail(cur.callerNumber)
         val contactClipFile = runCatching {
@@ -284,7 +421,6 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 if (clipName.isNotEmpty()) File(clipsDir, clipName).takeIf { it.exists() } else null
             }
         }.getOrNull()
-        val isKnown = cur.callerName != null
         val groupWav = if (isKnown) {
             knownGreetingWav.takeIf { it.exists() }
         } else {
@@ -360,9 +496,14 @@ class ScreeningCoordinator(private val app: TriageApp) {
         val next = !_state.value.chimeInEnabled
         stopSyntheticRing()
         if (next) {
+            // Invariant: tapping Chime in kills any live AI/STT socket and flushes uplink immediately
+            stopCloudSockets()
             clearDrainWait()
             replies.cancelAndFlush()
             silenceMonitor.disarm()
+            if (_state.value.autonomousActive) {
+                _state.update { it.copy(autonomousActive = false) }
+            }
         } else {
             silenceMonitor.arm()
         }
@@ -548,10 +689,18 @@ class ScreeningCoordinator(private val app: TriageApp) {
         val isTrai1600: Boolean,
     )
 
+    private fun stopCloudSockets() {
+        liveAgentClient?.stop()
+        liveAgentClient = null
+        liveSttClient?.stop()
+        liveSttClient = null
+    }
+
     /** Fast, non-blocking teardown safe to call on Main thread; detaches recorder atomically. */
     private fun beginFinalizeSession(): FinalizeSnapshot? {
         chipJob?.cancel()
         chipJob = null
+        stopCloudSockets()
         stopSyntheticRing()
         clearDrainWait()
         silenceMonitor.reset()
@@ -587,7 +736,11 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 if (rec.finish(source = source, transcript = snap.transcript)) {
                     repo.refresh()
                     val s = repo.settings.state.value
-                    if (
+                    val agentSum = agentSummaryOverride
+                    agentSummaryOverride = null
+                    if (!agentSum.isNullOrBlank()) {
+                        repo.patchSummary(rec.id, agentSum.take(90), "Spam")
+                    } else if (
                         s.cloudIntelligenceEnabled &&
                         s.cloudInboxSummary &&
                         cloudKeyStore.hasKey() &&

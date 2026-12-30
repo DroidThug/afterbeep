@@ -68,6 +68,10 @@ data class AppSettings(
     val cloudIntelligenceEnabled: Boolean = false,
     val cloudDynamicChips: Boolean = true,
     val cloudInboxSummary: Boolean = true,
+    /** Opt-in: Phase 4 Part B WebSocket STT (gemini-transcribe-live-1, falls back to local). */
+    val cloudLiveSttEnabled: Boolean = false,
+    /** Opt-in: Phase 4 Batch 3 autonomous AI receptionist (gemini-4-live native audio). */
+    val cloudAutonomousEnabled: Boolean = false,
     /** Hard default: saved contacts stay 100% local unless explicitly opted out via risk dialog. */
     val cloudUnknownOnly: Boolean = true,
     val greetingText: String = DEFAULT_GREETING,
@@ -125,6 +129,8 @@ class SettingsStore(ctx: Context) {
         cloudIntelligenceEnabled = prefs.getBoolean("cloudIntelligenceEnabled", false),
         cloudDynamicChips = prefs.getBoolean("cloudDynamicChips", true),
         cloudInboxSummary = prefs.getBoolean("cloudInboxSummary", true),
+        cloudLiveSttEnabled = prefs.getBoolean("cloudLiveSttEnabled", false),
+        cloudAutonomousEnabled = prefs.getBoolean("cloudAutonomousEnabled", false),
         cloudUnknownOnly = prefs.getBoolean("cloudUnknownOnly", true),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
@@ -170,6 +176,8 @@ class SettingsStore(ctx: Context) {
             .putBoolean("cloudIntelligenceEnabled", s.cloudIntelligenceEnabled)
             .putBoolean("cloudDynamicChips", s.cloudDynamicChips)
             .putBoolean("cloudInboxSummary", s.cloudInboxSummary)
+            .putBoolean("cloudLiveSttEnabled", s.cloudLiveSttEnabled)
+            .putBoolean("cloudAutonomousEnabled", s.cloudAutonomousEnabled)
             .putBoolean("cloudUnknownOnly", s.cloudUnknownOnly)
             .putString("greetingText", s.greetingText)
             .apply()

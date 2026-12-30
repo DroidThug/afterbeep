@@ -57,6 +57,9 @@ class QuickReplyEngine(
     @Volatile private var ttsReady = CompletableDeferred<Boolean>()
     private val pendingSynth = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private var streamJob: Job? = null
+    private val liveQueue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+    private var liveDrainJob: Job? = null
+    @Volatile private var liveEpoch: Int = 0
 
     fun warmUpTts() {
         val deferred: CompletableDeferred<Boolean>
@@ -155,11 +158,69 @@ class QuickReplyEngine(
     fun cancelAndFlush(): Int {
         streamJob?.cancel()
         streamJob = null
+        liveDrainJob?.cancel()
+        liveDrainJob = null
+        liveQueue.clear()
+        streaming.set(false)
         pendingSynth.values.forEach { it.complete(false) }
         pendingSynth.clear()
         runCatching { tts?.stop() }
         onUplinkFlush?.invoke()
         return bridge.flushUplinkBargeIn()
+    }
+
+    /**
+     * Streams a live 24 kHz mono PCM16 chunk (e.g., from gemini-4-live) straight through
+     * the existing Catmull-Rom + biquad 48 kHz mastering pipeline into BridgeClient's uplink,
+     * with zero changes to DuplexAudioSession or the SM8550 pipe.
+     */
+    fun enqueueLiveAudio24k(pcm24k: ByteArray, epoch: Int = bridge.currentEpoch) {
+        if (pcm24k.isEmpty()) return
+        val mastered48k = normalizeToUplink48kMono(
+            pcmBytes = pcm24k,
+            srcRate = 24000,
+            srcCh = 1,
+            audioFormat = 1,
+            bitsPerSample = 16,
+            includeLeadPad = false,
+        )
+        if (mastered48k.isEmpty()) return
+        if (epoch != liveEpoch) {
+            liveQueue.clear()
+            liveEpoch = epoch
+        }
+        liveQueue.add(mastered48k)
+        if (liveDrainJob?.isActive != true) {
+            liveDrainJob = scope.launch {
+                val frame = BridgeProtocol.UPLINK_FRAME_BYTES_20MS
+                val ctx = currentCoroutineContext()
+                streaming.set(true)
+                try {
+                    while (ctx.isActive) {
+                        val next = liveQueue.poll() ?: break
+                        val startNs = System.nanoTime()
+                        var off = 0
+                        var frameIdx = 0L
+                        while (off < next.size && ctx.isActive) {
+                            val end = min(off + frame, next.size)
+                            val chunk = next.copyOfRange(off, end)
+                            bridge.sendUplinkPcm(chunk, liveEpoch)
+                            onUplink16k?.let { cb ->
+                                val down = StereoWaveRecorder.downsample48kTo16k(chunk)
+                                if (down.isNotEmpty()) cb(down)
+                            }
+                            off = end
+                            frameIdx++
+                            val targetNs = startNs + (frameIdx - 2).coerceAtLeast(0) * 20_000_000L
+                            val sleepMs = (targetNs - System.nanoTime()) / 1_000_000L
+                            if (sleepMs > 0) delay(sleepMs)
+                        }
+                    }
+                } finally {
+                    streaming.set(false)
+                }
+            }
+        }
     }
 
     /** Streams a WAV file (auto-resampling to 16 kHz mono PCM16 if needed) into the call uplink. */
@@ -328,6 +389,7 @@ class QuickReplyEngine(
         srcCh: Int,
         audioFormat: Int = 1,
         bitsPerSample: Int = 16,
+        includeLeadPad: Boolean = true,
     ): ByteArray {
         val targetRate = BridgeProtocol.UPLINK_SAMPLE_RATE
         val bytesPerSample = (bitsPerSample / 8).coerceAtLeast(1)
@@ -391,7 +453,7 @@ class QuickReplyEngine(
             arr
         }
 
-        val mastered = masterVoiceForTelephony(resampled, targetRate)
+        val mastered = masterVoiceForTelephony(resampled, targetRate, includeLeadPad)
         val out = ByteArray(mastered.size * 2)
         for (i in mastered.indices) {
             val s = mastered[i].toInt()
@@ -407,7 +469,7 @@ class QuickReplyEngine(
      *  2) Gentle +2.0 dB peaking EQ at 3.2 kHz (Q=1.0) for consonant clarity
      *  3) Light RMS normalization toward -14 dBFS with soft-knee tanh limiting at -1.5 dBFS
      */
-    private fun masterVoiceForTelephony(samples: ShortArray, sampleRate: Int): ShortArray {
+    private fun masterVoiceForTelephony(samples: ShortArray, sampleRate: Int, includeLeadPad: Boolean = true): ShortArray {
         if (samples.isEmpty()) return samples
 
         // 1) Audio EQ Cookbook 2nd-order Butterworth high-pass: f0=100 Hz, Q=0.7071
@@ -471,7 +533,7 @@ class QuickReplyEngine(
         val knee = 23000.0
         val headroom = ceiling - knee
 
-        val padMs = leadPadMsProvider().coerceIn(0, 300)
+        val padMs = if (includeLeadPad) leadPadMsProvider().coerceIn(0, 300) else 0
         val noiseAmp = comfortNoiseLsbProvider().coerceIn(0, 64)
         val leadPad = (sampleRate * padMs) / 1000
         val fadeIn = (sampleRate * 5) / 1000   // 5 ms fade-in
