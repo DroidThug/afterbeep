@@ -119,11 +119,12 @@ class VoicemailRepository(private val ctx: Context) {
             val tmp = File(inboxDir, "$id.json.tmp")
             tmp.writeText(o.toString())
             if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
                 tmp.delete()
-                false
-            } else {
-                true
             }
+            true
+        }.onFailure {
+            android.util.Log.w("Triage", "patchSummary failed for $id: ${it.message}")
         }.getOrDefault(false)
         if (ok) refresh()
     }
@@ -147,7 +148,9 @@ class VoicemailRepository(private val ctx: Context) {
 
     fun lookupName(number: String): String? {
         if (number.isBlank()) return null
-        nameCache[number]?.let { return it }
+        synchronized(nameCache) {
+            if (nameCache.containsKey(number)) return nameCache[number]
+        }
         if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
         val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
         val name = runCatching {

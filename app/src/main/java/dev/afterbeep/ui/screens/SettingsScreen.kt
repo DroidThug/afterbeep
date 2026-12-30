@@ -532,6 +532,14 @@ private fun ScreeningAudioSubscreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = Ab.Text,
                         )
+                        if (!hasKey) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Save or test a valid key to enable chips & TL;DR.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ab.Amber,
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
                         OutlinedTextField(
                             value = keyDraft,
@@ -561,9 +569,10 @@ private fun ScreeningAudioSubscreen(
                                 modifier = Modifier.weight(1f),
                                 enabled = keyDraft.isNotBlank(),
                             ) {
-                                vm.saveCloudKey(keyDraft)
-                                hasKey = vm.hasCloudKey()
-                                keyDraft = ""
+                                vm.saveCloudKey(keyDraft) { saved ->
+                                    hasKey = saved
+                                    keyDraft = ""
+                                }
                             }
                             GhostButton(
                                 text = if (testingKey) "Testing…" else "Test key",
@@ -571,7 +580,13 @@ private fun ScreeningAudioSubscreen(
                             ) {
                                 if (!testingKey) {
                                     testingKey = true
-                                    vm.testCloudKey(keyDraft) { _, _ -> testingKey = false }
+                                    vm.testCloudKey(keyDraft) { ok, _ ->
+                                        testingKey = false
+                                        if (ok) {
+                                            hasKey = vm.hasCloudKey()
+                                            keyDraft = ""
+                                        }
+                                    }
                                 }
                             }
                             if (hasKey) {

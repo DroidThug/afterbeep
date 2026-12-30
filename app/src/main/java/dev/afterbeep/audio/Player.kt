@@ -52,9 +52,10 @@ class Player(private val ctx: Context? = null) {
     }
 
     private fun startFresh(key: String, file: File, startAtMs: Long, earpiece: Boolean, speed: Float) {
-        releaseInternal(keepEarpiecePref = true)
+        releaseInternal(keepEarpiecePref = true, keepAudioRoute = earpiece)
         currentFile = file
-        applyAudioRoute(earpiece)
+        val earpieceDev = if (earpiece) findEarpieceDevice() else null
+        applyAudioRoute(earpiece, earpieceDev)
         val usage = if (earpiece) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
         val p = MediaPlayer().apply {
             setAudioAttributes(
@@ -65,6 +66,12 @@ class Player(private val ctx: Context? = null) {
             )
             setDataSource(file.absolutePath)
             prepare()
+            if (earpieceDev != null) {
+                val prefOk = runCatching { setPreferredDevice(earpieceDev) }.getOrDefault(false)
+                android.util.Log.i("Triage", "Player.startFresh: earpiece preferredDevice=${earpieceDev.id} ok=$prefOk")
+            } else {
+                runCatching { setPreferredDevice(null) }
+            }
             if (startAtMs > 0L) seekTo(startAtMs.toInt())
             setOnCompletionListener {
                 _state.value = _state.value.copy(playing = false, positionMs = _state.value.durationMs)
@@ -103,19 +110,32 @@ class Player(private val ctx: Context? = null) {
         mp?.let { if (it.isPlaying) it.playbackParams = PlaybackParams().setSpeed(next) }
     }
 
-    private fun applyAudioRoute(earpiece: Boolean) {
+    private fun findEarpieceDevice(): AudioDeviceInfo? {
+        val am = audioManager ?: return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+        } else {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+        }
+    }
+
+    private fun applyAudioRoute(earpiece: Boolean, dev: AudioDeviceInfo? = findEarpieceDevice()) {
         val am = audioManager ?: return
         runCatching {
             if (earpiece) {
-                am.mode = AudioManager.MODE_IN_COMMUNICATION
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val dev = am.availableCommunicationDevices
-                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                    if (dev != null) am.setCommunicationDevice(dev)
+                if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dev != null) {
+                    val ok = am.setCommunicationDevice(dev)
+                    android.util.Log.i("Triage", "Player.applyAudioRoute: setCommunicationDevice(${dev.id})=$ok mode=${am.mode}")
                 }
             } else {
                 clearAudioRoute()
             }
+        }.onFailure {
+            android.util.Log.w("Triage", "Player.applyAudioRoute failed: ${it.message}")
         }
     }
 
@@ -156,11 +176,11 @@ class Player(private val ctx: Context? = null) {
 
     private fun stopTicker() { ticker?.cancel(); ticker = null }
 
-    private fun releaseInternal(keepEarpiecePref: Boolean) {
+    private fun releaseInternal(keepEarpiecePref: Boolean, keepAudioRoute: Boolean = false) {
         stopTicker()
         mp?.release()
         mp = null
-        clearAudioRoute()
+        if (!keepAudioRoute) clearAudioRoute()
         val prev = _state.value
         _state.value = PlaybackState(
             speed = prev.speed,

@@ -122,9 +122,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasCloudKey(): Boolean = cloudKeyStore.hasKey()
 
-    fun saveCloudKey(key: String) {
-        cloudKeyStore.save(key)
-        _toast.value = if (key.isBlank()) "API key cleared" else "API key saved securely"
+    fun saveCloudKey(key: String, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            cloudKeyStore.save(key)
+            val saved = cloudKeyStore.hasKey()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                _toast.value = if (key.isBlank()) "API key cleared" else "API key saved securely"
+                onDone(saved)
+            }
+        }
     }
 
     fun clearCloudKey() {
@@ -133,6 +139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testCloudKey(candidateKey: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val isDraft = candidateKey.isNotBlank()
         val key = candidateKey.trim().ifEmpty { cloudKeyStore.get().orEmpty() }
         if (key.isEmpty()) {
             val msg = "Enter or save an API key first"
@@ -143,7 +150,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val res = geminiClient.testKey(key)
             val ok = res.isSuccess
-            val msg = res.getOrElse { it.message ?: "Request failed" }
+            val msg = if (ok && isDraft) {
+                cloudKeyStore.save(key)
+                "Key valid & saved (HTTP 200)"
+            } else {
+                res.getOrElse { it.message ?: "Request failed" }
+            }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 _toast.value = msg
                 onResult(ok, msg)

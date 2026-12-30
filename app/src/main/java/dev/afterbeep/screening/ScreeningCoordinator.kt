@@ -88,7 +88,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
     )
     val cloudKeyStore = CloudKeyStore(app)
     private val geminiClient = GeminiTextClient()
-    private var chipJob: Job? = null
+    @Volatile private var chipJob: Job? = null
 
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
@@ -100,7 +100,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
     @Volatile private var syntheticVibrator: Vibrator? = null
     @Volatile private var isManualSession = false
     private var partialTimeoutJob: Job? = null
-    @Volatile private var lastChipId: String? = null
+    @Volatile private var lastChipSpoken: String? = null
     @Volatile private var lastChipAtMs: Long = 0L
     @Volatile private var awaitingDrainEpoch: Int? = null
     @Volatile private var lastDrainedEpoch: Int = 0
@@ -239,7 +239,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 if (partial.isNotBlank()) {
                     partialTimeoutJob = scope.launch {
                         delay(4_000)
-                        commitPendingPartial()
+                        commitPendingPartial(refreshChips = true)
                     }
                 }
             },
@@ -257,6 +257,9 @@ class ScreeningCoordinator(private val app: TriageApp) {
             onFirstSpeech = {
                 // Once the caller starts answering, ring locally
                 startSyntheticRing()
+            },
+            onCommitPartial = {
+                commitPendingPartial(refreshChips = _state.value.active && !_state.value.liveVoicemailMode)
             },
         )
         transcriber = tr
@@ -366,7 +369,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
         ScreeningService.updateNotification(app)
     }
 
-    private fun commitPendingPartial() {
+    private fun commitPendingPartial(refreshChips: Boolean = false) {
         partialTimeoutJob?.cancel()
         partialTimeoutJob = null
         val pending = _state.value.partialText.trim()
@@ -378,13 +381,14 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 )
             }
             ScreeningService.updateNotification(app)
+            if (refreshChips) maybeRefreshDynamicChips()
         }
     }
 
     fun sendQuickReply(chip: QuickReplyChip) {
         val now = System.currentTimeMillis()
-        if (chip.id == lastChipId && now - lastChipAtMs < 1200L) return
-        lastChipId = chip.id
+        if (chip.spokenText == lastChipSpoken && now - lastChipAtMs < 1200L) return
+        lastChipSpoken = chip.spokenText
         lastChipAtMs = now
         stopSyntheticRing()
         clearDrainWait()
@@ -499,14 +503,26 @@ class ScreeningCoordinator(private val app: TriageApp) {
         val s = repo.settings.state.value
         val cur = _state.value
         if (!cur.active || cur.liveVoicemailMode) return
-        if (!s.cloudIntelligenceEnabled || !s.cloudDynamicChips || !cloudKeyStore.hasKey()) return
-        if (s.cloudUnknownOnly && cur.callerName != null) return
-        val apiKey = cloudKeyStore.get() ?: return
+        if (!s.cloudIntelligenceEnabled || !s.cloudDynamicChips || !cloudKeyStore.hasKey()) {
+            android.util.Log.i(
+                "Triage",
+                "chips skipped: enabled=${s.cloudIntelligenceEnabled} dyn=${s.cloudDynamicChips} hasKey=${cloudKeyStore.hasKey()}"
+            )
+            return
+        }
+        if (s.cloudUnknownOnly && cur.callerName != null) {
+            android.util.Log.i("Triage", "chips skipped: cloudUnknownOnly=true and caller is saved contact")
+            return
+        }
         val transcriptSnap = cur.transcript
         val is1600 = cur.isTrai1600
         val sessionStart = cur.startedAtMs
         chipJob?.cancel()
         chipJob = scope.launch(Dispatchers.IO) {
+            val apiKey = cloudKeyStore.get() ?: run {
+                android.util.Log.w("Triage", "chips skipped: cloudKeyStore.get() returned null")
+                return@launch
+            }
             val aiChips = geminiClient.suggestChips(apiKey, transcriptSnap, is1600) ?: return@launch
             val pinnedVoicemail = defaultChips.firstOrNull { it.id == "voicemail" }
                 ?: QuickReplyChip(
@@ -537,7 +553,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
         stopSyntheticRing()
         clearDrainWait()
         silenceMonitor.reset()
-        commitPendingPartial()
+        commitPendingPartial(refreshChips = false)
         replies.cancelAndFlush()
         transcriber?.stop()
         transcriber = null
@@ -581,8 +597,16 @@ class ScreeningCoordinator(private val app: TriageApp) {
                             val summary = geminiClient.summarizeCall(apiKey, snap.transcript, snap.isTrai1600)
                             if (summary != null) {
                                 repo.patchSummary(rec.id, summary.summary, summary.category)
+                                android.util.Log.i("Triage", "summary patched for ${rec.id} (${summary.category})")
                             }
+                        } else {
+                            android.util.Log.w("Triage", "summary skipped: cloudKeyStore.get() returned null")
                         }
+                    } else {
+                        android.util.Log.i(
+                            "Triage",
+                            "summary skipped: enabled=${s.cloudIntelligenceEnabled} sum=${s.cloudInboxSummary} hasKey=${cloudKeyStore.hasKey()} hasCaller=$hasCallerLine unknownOnly=${s.cloudUnknownOnly} saved=${snap.callerName != null}"
+                        )
                     }
                 }
             } else {

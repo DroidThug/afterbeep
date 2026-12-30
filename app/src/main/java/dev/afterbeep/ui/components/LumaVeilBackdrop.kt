@@ -60,13 +60,8 @@ float sdRoundedBox(float2 p, float2 b, float r) {
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
 
-float waveBand(float2 q, float dNorm, float angle, float phase, float speed, float width) {
+float waveBand(float2 qw, float dNorm, float angle, float phase, float speed, float width) {
     float2 dir = float2(cos(angle), sin(angle));
-    float2 warp = float2(
-        gradNoise(q * 1.45 + float2(uTime * 0.28, -uTime * 0.21)),
-        gradNoise(q * 1.45 + float2(-uTime * 0.22 + 5.2, uTime * 0.19 + 1.3))
-    );
-    float2 qw = q + warp * 0.30;
     // Edge field bends waves along perimeter and hugs rounded corners
     float dIn = max(0.0, -dNorm);
     float edgeField = exp(-pow(dIn * 5.8, 1.65));
@@ -78,12 +73,12 @@ float waveBand(float2 q, float dNorm, float angle, float phase, float speed, flo
     return clamp(band * 0.90 + cornerHug, 0.0, 1.0);
 }
 
-float evalVeil(float2 uv) {
-    float2 q = (uv - 0.5) * 2.0;
+float evalVeil(float2 q, float2 warp) {
+    float2 qw = q + warp * 0.30;
     float dNorm = sdRoundedBox(q, float2(0.96, 0.96), 0.22);
-    float w1 = waveBand(q, dNorm, 2.51, 0.00, 0.16, 0.50);
-    float w2 = waveBand(q, dNorm, 3.92, 0.33, 0.15, 0.52);
-    float w3 = waveBand(q, dNorm, 0.78, 0.66, 0.17, 0.48);
+    float w1 = waveBand(qw, dNorm, 2.51, 0.00, 0.16, 0.50);
+    float w2 = waveBand(qw, dNorm, 3.92, 0.33, 0.15, 0.52);
+    float w3 = waveBand(qw, dNorm, 0.78, 0.66, 0.17, 0.48);
     // Soft perimeter vignette into dark background
     float vig = 1.0 - smoothstep(-0.08, 0.08, dNorm);
     return clamp((w1 * 0.92 + w2 * 0.88 + w3 * 0.85) * 0.76 * vig, 0.0, 1.0);
@@ -109,20 +104,17 @@ half4 main(float2 fragCoord) {
     float2 res = max(uRes, float2(1.0));
     float2 uv = fragCoord / res;
 
-    // Screen-vertical RGB shift vector (in UV and pixel space)
+    // Evaluate veil noise once per pixel (shared across RGB honeycomb dispersion)
     float2 screenShiftPx = float2(0.0, 3.2);
-    float2 rgbShiftUv = screenShiftPx / res;
-
-    float vR = evalVeil(clamp(uv - rgbShiftUv, 0.0, 1.0));
-    float vG = evalVeil(uv);
-    float vB = evalVeil(clamp(uv + rgbShiftUv, 0.0, 1.0));
-
-    // Smooth turbulence + wave-luminance warp for silky bent-cloth / moire fold motion
     float2 q = (uv - 0.5) * 2.0;
-    float2 turbDisp = float2(
-        gradNoise(q * 2.1 + float2(uTime * 0.18, -uTime * 0.14)),
-        gradNoise(q * 2.1 + float2(-uTime * 0.15 + 9.1, uTime * 0.16 + 4.3))
-    ) * 10.5;
+    float2 veilWarp = float2(
+        gradNoise(q * 1.45 + float2(uTime * 0.28, -uTime * 0.21)),
+        gradNoise(q * 1.45 + float2(-uTime * 0.22 + 5.2, uTime * 0.19 + 1.3))
+    );
+    float vG = evalVeil(q, veilWarp);
+
+    // Reuse noise for silky bent-cloth / moire fold motion
+    float2 turbDisp = veilWarp * 10.5;
     float2 lumaWarpPx = (turbDisp + float2(8.5, 8.5) * vG);
 
     // Apply screen-vertical RGB shift BEFORE rotating into 45-deg honeycomb lattice
@@ -130,13 +122,10 @@ half4 main(float2 fragCoord) {
     float spacing = max(12.0, min(res.x, res.y) * 0.022);
     float dotR = spacing * 0.24;
 
-    float mR = smoothstep(0.18, 0.85, vR);
     float mG = smoothstep(0.18, 0.85, vG);
-    float mB = smoothstep(0.18, 0.85, vB);
-
-    float dR = honeycombDot(rot45(centered - screenShiftPx), spacing, dotR) * mR;
+    float dR = honeycombDot(rot45(centered - screenShiftPx), spacing, dotR) * mG;
     float dG = honeycombDot(rot45(centered), spacing, dotR) * mG;
-    float dB = honeycombDot(rot45(centered + screenShiftPx), spacing, dotR) * mB;
+    float dB = honeycombDot(rot45(centered + screenShiftPx), spacing, dotR) * mG;
 
     float pAvg = (dR + dG + dB) * 0.3333333;
     float3 pChroma = float3(dR - pAvg, dG - pAvg, dB - pAvg);
@@ -168,9 +157,14 @@ fun LumaVeilBackdrop(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val baseElapsedNs = (elapsedSec * 1_000_000_000f).toLong()
             val startNanos = withInfiniteAnimationFrameNanos { it }
+            var lastUpdateNs = startNanos
             while (true) {
                 withInfiniteAnimationFrameNanos { now ->
-                    elapsedSec = (baseElapsedNs + (now - startNanos)) / 1_000_000_000f
+                    // Cap ambient shader updates to ~30 fps (33 ms) instead of 120 Hz
+                    if (now - lastUpdateNs >= 33_000_000L) {
+                        lastUpdateNs = now
+                        elapsedSec = (baseElapsedNs + (now - startNanos)) / 1_000_000_000f
+                    }
                 }
             }
         }

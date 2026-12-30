@@ -35,7 +35,7 @@ class CloudKeyStore(ctx: Context) {
             .apply()
     }
 
-    fun get(): String? = runCatching {
+    fun get(): String? = try {
         val ctB64 = prefs.getString(KEY_CIPHERTEXT, null) ?: return null
         val ivB64 = prefs.getString(KEY_IV, null) ?: return null
         val ct = Base64.decode(ctB64, Base64.NO_WRAP)
@@ -43,7 +43,15 @@ class CloudKeyStore(ctx: Context) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
         String(cipher.doFinal(ct), Charsets.UTF_8).takeIf { it.isNotBlank() }
-    }.getOrNull()
+    } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException) {
+        clear()
+        null
+    } catch (e: java.security.UnrecoverableKeyException) {
+        clear()
+        null
+    } catch (_: Throwable) {
+        null
+    }
 
     fun clear() {
         prefs.edit().remove(KEY_CIPHERTEXT).remove(KEY_IV).apply()
@@ -53,7 +61,7 @@ class CloudKeyStore(ctx: Context) {
         !prefs.getString(KEY_CIPHERTEXT, null).isNullOrBlank() &&
             !prefs.getString(KEY_IV, null).isNullOrBlank()
 
-    private fun getOrCreateSecretKey(): SecretKey {
+    private fun getOrCreateSecretKey(): SecretKey = synchronized(keyLock) {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
@@ -68,10 +76,11 @@ class CloudKeyStore(ctx: Context) {
                 .setKeySize(256)
                 .build()
         )
-        return gen.generateKey()
+        gen.generateKey()
     }
 
     companion object {
+        private val keyLock = Any()
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "triage_gemini_key"
         private const val PREFS_NAME = "cloud_secrets"

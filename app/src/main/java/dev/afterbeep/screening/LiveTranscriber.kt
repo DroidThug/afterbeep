@@ -30,6 +30,7 @@ class LiveTranscriber(
     private val onPartial: (String) -> Unit,
     private val onFinal: (String) -> Unit,
     private val onFirstSpeech: () -> Unit,
+    private val onCommitPartial: () -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
@@ -145,7 +146,11 @@ class LiveTranscriber(
                 }
 
                 override fun onError(error: Int) {
-                    onPartial("")
+                    if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
+                        onCommitPartial()
+                    } else {
+                        onPartial("")
+                    }
                     val fatal = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
                         error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                         error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
