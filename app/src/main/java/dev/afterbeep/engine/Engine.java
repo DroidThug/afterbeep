@@ -147,6 +147,33 @@ public final class Engine {
 
     // ------------------------------------------------------------------ call handling
 
+    static void writeBlockedStub(String number, String reason) {
+        try {
+            long ts = System.currentTimeMillis();
+            String id = "blk_" + ts;
+            JSONObject o = new JSONObject()
+                    .put("id", id)
+                    .put("number", number == null ? "" : number)
+                    .put("receivedAt", ts)
+                    .put("durationMs", 0L)
+                    .put("file", "")
+                    .put("source", "blocked")
+                    .put("reason", reason == null ? "" : reason);
+            File inbox = new File(dataDir, "inbox");
+            inbox.mkdirs();
+            File tmp = new File(inbox, id + ".json.tmp");
+            File dst = new File(inbox, id + ".json");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(o.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(dst)) {
+                tmp.delete();
+            }
+        } catch (Throwable t) {
+            log("writeBlockedStub failed: " + t.getMessage());
+        }
+    }
+
     static void onRing() throws Exception {
         JSONObject cfg = readConfig();
         String number = incomingNumber();
@@ -159,6 +186,7 @@ public final class Engine {
 
         if (route.getAction() == dev.afterbeep.engine.routing.CallRouteAction.AUTO_DECLINE) {
             call(telecom, "endCall");
+            writeBlockedStub(number, route.getReason());
             log("auto-declined " + mask(number) + " (" + route.getReason() + ")");
             return;
         }

@@ -47,10 +47,13 @@ data class AppSettings(
     val contactClipsJson: String = "{}",
     /** Rich metadata per contact clip: tail -> { file, name, script, updatedAt }. */
     val contactClipsMetaJson: String = "{}",
+    /** Per-group offline voicemail fallback after ringSeconds (matches Option A Intercept UI). */
+    val unknownVoicemail: Boolean = true,
+    val knownVoicemail: Boolean = true,
     /** Dead-air prompt during live screening (10 s silence -> 1x prompt -> 6 s hangup). */
     val deadAirPromptEnabled: Boolean = true,
-    /** Keep synthetic ring audible during active calls on auto-screen. */
-    val boostSyntheticRing: Boolean = true,
+    /** Opt-in: play synthetic ring on alarm stream so it stays loud during active calls. */
+    val boostSyntheticRing: Boolean = false,
     /** Opt-in: block screenshots & hide live screening screen from recents (FLAG_SECURE). */
     val flagSecureScreening: Boolean = false,
     val greetingText: String = DEFAULT_GREETING,
@@ -95,8 +98,10 @@ class SettingsStore(ctx: Context) {
         liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
         contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
         contactClipsMetaJson = prefs.getString("contactClipsMetaJson", "{}") ?: "{}",
+        unknownVoicemail = prefs.getBoolean("unknownVoicemail", prefs.getBoolean("enabled", true)),
+        knownVoicemail = prefs.getBoolean("knownVoicemail", prefs.getBoolean("enabled", true)),
         deadAirPromptEnabled = prefs.getBoolean("deadAirPromptEnabled", true),
-        boostSyntheticRing = prefs.getBoolean("boostSyntheticRing", true),
+        boostSyntheticRing = prefs.getBoolean("boostSyntheticRing", false),
         flagSecureScreening = prefs.getBoolean("flagSecureScreening", false),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
@@ -129,6 +134,8 @@ class SettingsStore(ctx: Context) {
             .putString("liveScreenContactsJson", s.liveScreenContactsJson)
             .putString("contactClipsJson", s.contactClipsJson)
             .putString("contactClipsMetaJson", s.contactClipsMetaJson)
+            .putBoolean("unknownVoicemail", s.unknownVoicemail)
+            .putBoolean("knownVoicemail", s.knownVoicemail)
             .putBoolean("deadAirPromptEnabled", s.deadAirPromptEnabled)
             .putBoolean("boostSyntheticRing", s.boostSyntheticRing)
             .putBoolean("flagSecureScreening", s.flagSecureScreening)

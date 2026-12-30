@@ -100,7 +100,6 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
     var filterMenuOpen by remember { mutableStateOf(false) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    var speakerOn by rememberSaveable { mutableStateOf(true) }
 
     val pool = remember(messages, showArchived) { messages.filter { it.archived == showArchived } }
     val filtered = remember(pool, filter, expanded) {
@@ -284,15 +283,8 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
                         expanded = expanded == m.id,
                         stereo = stereoWaves[m.id],
                         playback = playback,
-                        speakerOn = speakerOn,
-                        onToggleSpeaker = {
-                            speakerOn = !speakerOn
-                            runCatching {
-                                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                                @Suppress("DEPRECATION")
-                                am.isSpeakerphoneOn = speakerOn
-                            }
-                        },
+                        speakerOn = !playback.earpiece,
+                        onToggleSpeaker = { vm.player.toggleEarpiece() },
                         onClick = { expanded = if (expanded == m.id) null else m.id },
                         onPlay = { vm.play(m) },
                         onSeek = { if (playback.key == m.id) vm.player.seek(it) else { vm.play(m); vm.player.seek(it) } },

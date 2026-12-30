@@ -95,7 +95,16 @@ object CallRouter {
             )
         }
 
-        // 6. Default: standard offline voicemail after ringSeconds
+        // 6. Per-group offline voicemail fallback after ringSeconds
+        val wantVoicemail = if (isKnown) cfg.optBoolean("knownVoicemail", true) else cfg.optBoolean("unknownVoicemail", true)
+        if (!wantVoicemail) {
+            return CallRouteDecision(
+                action = CallRouteAction.RING_THROUGH,
+                reason = if (isKnown) "known_ring_normally" else "unknown_ring_normally",
+                isKnownContact = isKnown,
+                isTrai1600Service = is1600,
+            )
+        }
         return CallRouteDecision(
             action = CallRouteAction.VOICEMAIL_DEFAULT,
             reason = if (is1600) "trai_1600_service" else "default",

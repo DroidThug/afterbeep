@@ -104,7 +104,7 @@ fun SettingsScreen(vm: MainViewModel) {
         when (which) {
             "manualPill" -> if (micOk) vm.updateSettings { it.copy(manualScreenOffer = true) }
             "starred" -> if (contactsOk) vm.updateSettings { it.copy(starredRingThrough = true) }
-            "unknownNow" -> if (contactsOk && micOk) vm.updateSettings { it.copy(liveScreenUnknown = true, enabled = false) }
+            "unknownNow" -> if (contactsOk && micOk) vm.updateSettings { it.copy(liveScreenUnknown = true) }
             "knownNow" -> if (contactsOk && micOk) vm.updateSettings { it.copy(liveScreenKnown = true) }
         }
     }
@@ -226,13 +226,13 @@ fun SettingsScreen(vm: MainViewModel) {
         val currentMode = if (isUnknown) {
             when {
                 s.liveScreenUnknown -> "now"
-                s.enabled -> "delay"
+                s.unknownVoicemail -> "delay"
                 else -> "off"
             }
         } else {
             when {
                 s.liveScreenKnown -> "now"
-                s.enabled -> "delay"
+                s.knownVoicemail -> "delay"
                 else -> "off"
             }
         }
@@ -266,15 +266,15 @@ fun SettingsScreen(vm: MainViewModel) {
                 ) {
                     ModeOptionRow("Ring normally", "Do not intercept automatically", currentMode == "off") {
                         vm.updateSettings {
-                            if (isUnknown) it.copy(liveScreenUnknown = false, enabled = false)
-                            else it.copy(liveScreenKnown = false)
+                            if (isUnknown) it.copy(liveScreenUnknown = false, unknownVoicemail = false)
+                            else it.copy(liveScreenKnown = false, knownVoicemail = false)
                         }
                     }
                     HorizontalDivider(color = Ab.Hairline)
                     ModeOptionRow("Voicemail after ${s.ringSeconds}s", "Answer silently and record a message", currentMode == "delay") {
                         vm.updateSettings {
-                            if (isUnknown) it.copy(liveScreenUnknown = false, enabled = true)
-                            else it.copy(liveScreenKnown = false, enabled = true)
+                            if (isUnknown) it.copy(liveScreenUnknown = false, unknownVoicemail = true)
+                            else it.copy(liveScreenKnown = false, knownVoicemail = true)
                         }
                     }
                     HorizontalDivider(color = Ab.Hairline)
@@ -408,12 +408,12 @@ private fun RulesRoot(
         GlassGroup {
             val unkLabel = when {
                 s.liveScreenUnknown -> "Screen now"
-                s.enabled -> "After ${s.ringSeconds}s"
+                s.unknownVoicemail -> "After ${s.ringSeconds}s"
                 else -> "Ring norm."
             }
             val knownLabel = when {
                 s.liveScreenKnown -> "Screen now"
-                s.enabled -> "After ${s.ringSeconds}s"
+                s.knownVoicemail -> "After ${s.ringSeconds}s"
                 else -> "Ring norm."
             }
             NavRow("Unknown callers", "Unsaved numbers", unkLabel) { onOpenGroup(InterceptGroup.Unknown) }

@@ -133,12 +133,16 @@ class EngineController(private val app: AfterbeepApp) {
             val s = repo.settings.state.value
             val clips = runCatching { JSONObject(s.contactClipsJson) }.getOrDefault(JSONObject())
             val screenContacts = runCatching { JSONArray(s.liveScreenContactsJson) }.getOrDefault(JSONArray())
-            val needsKnownList = s.liveScreenUnknown || s.liveScreenKnown
+            val needsKnownList = s.liveScreenUnknown || s.liveScreenKnown || (s.unknownVoicemail != s.knownVoicemail)
+            val engineActive = s.enabled || s.unknownVoicemail || s.knownVoicemail ||
+                s.liveScreenUnknown || s.liveScreenKnown || s.autoDeclineTrai140 || s.manualScreenOffer
             val f = File(repo.dataDir, "config.json")
             val existing = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }
                 .getOrDefault(JSONObject())
             val o = existing
-                .put("enabled", s.enabled)
+                .put("enabled", engineActive)
+                .put("unknownVoicemail", s.unknownVoicemail)
+                .put("knownVoicemail", s.knownVoicemail)
                 .put("ringSeconds", s.ringSeconds)
                 .put("maxSeconds", s.maxSeconds)
                 .put("silenceLocal", s.silenceLocal)

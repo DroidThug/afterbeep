@@ -25,7 +25,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as AfterbeepApp
     val repo = app.repository
     val engine = app.engine
-    val player = Player()
+    val player = Player(app)
     val clipsDir: File get() = File(repo.dataDir, "clips").also { it.mkdirs() }
     val knownGreetingFile: File get() = File(repo.dataDir, "known_greeting.wav")
     val unknownGreetingFile: File get() = File(repo.dataDir, "unknown_greeting.wav")
