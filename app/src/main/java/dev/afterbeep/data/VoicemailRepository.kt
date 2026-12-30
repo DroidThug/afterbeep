@@ -27,6 +27,8 @@ data class Voicemail(
     val archived: Boolean,
     val source: String = SOURCE_VOICEMAIL,
     val transcript: List<TranscriptLine> = emptyList(),
+    val summary: String? = null,
+    val category: String? = null,
 ) {
     val displayName: String get() = name ?: number.ifBlank { "Unknown caller" }
 
@@ -101,7 +103,29 @@ class VoicemailRepository(private val ctx: Context) {
             archived = statePrefs.getBoolean("archived:$id", false),
             source = source,
             transcript = transcript,
+            summary = o.optString("summary", "").takeIf { it.isNotBlank() },
+            category = o.optString("category", "").takeIf { it.isNotBlank() },
         )
+    }
+
+    /** Atomically patch post-call AI summary + category into inbox/<id>.json and refresh. */
+    suspend fun patchSummary(id: String, summary: String, category: String) = withContext(Dispatchers.IO) {
+        val dst = File(inboxDir, "$id.json")
+        if (!dst.exists()) return@withContext
+        val ok = runCatching {
+            val o = JSONObject(dst.readText())
+            o.put("summary", summary.take(90))
+            o.put("category", category)
+            val tmp = File(inboxDir, "$id.json.tmp")
+            tmp.writeText(o.toString())
+            if (!tmp.renameTo(dst)) {
+                tmp.delete()
+                false
+            } else {
+                true
+            }
+        }.getOrDefault(false)
+        if (ok) refresh()
     }
 
     fun markRead(id: String) { statePrefs.edit().putBoolean("read:$id", true).apply(); patch(id) { it.copy(unread = false) } }

@@ -44,6 +44,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -62,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.afterbeep.TriageApp
@@ -156,6 +159,7 @@ fun SettingsScreen(vm: MainViewModel) {
 
             RulesPage.ScreeningAudio -> ScreeningAudioSubscreen(
                 s = s,
+                vm = vm,
                 advExpanded = advExpanded,
                 onToggleAdv = { advExpanded = !advExpanded },
                 onBack = { page = RulesPage.Root },
@@ -450,9 +454,11 @@ private fun RulesRoot(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScreeningAudioSubscreen(
     s: AppSettings,
+    vm: MainViewModel,
     advExpanded: Boolean,
     onToggleAdv: () -> Unit,
     onBack: () -> Unit,
@@ -464,6 +470,11 @@ private fun ScreeningAudioSubscreen(
     val ctx = LocalContext.current
     val overlayOk = Settings.canDrawOverlays(ctx)
     val pillOk = ScreenPillAccessibilityService.instance != null
+    var hasKey by remember { mutableStateOf(vm.hasCloudKey()) }
+    var keyDraft by remember { mutableStateOf("") }
+    var cloudAdvExpanded by rememberSaveable { mutableStateOf(false) }
+    var showContactsRiskSheet by remember { mutableStateOf(false) }
+    var testingKey by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -500,6 +511,139 @@ private fun ScreeningAudioSubscreen(
             NavRow("Overlay", if (overlayOk) "Allowed" else "Tap to allow", if (overlayOk) "On" else "Off", trailingColor = if (overlayOk) Ab.Mint else Ab.Amber, onClick = onOpenOverlay)
             HorizontalDivider(color = Ab.Hairline)
             NavRow("Call screening alerts", "Banners & lock-screen display", "", onClick = onOpenNotif)
+        }
+
+        SectionLabel("Cloud Intelligence (Opt-In)", modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            ToggleRow(
+                "Cloud intelligence",
+                "Optional Gemini (${dev.afterbeep.cloud.GeminiTextClient.MODEL}) · BYO key",
+                s.cloudIntelligenceEnabled,
+                Ab.Text,
+            ) { v ->
+                onUpdate { it.copy(cloudIntelligenceEnabled = v) }
+            }
+            AnimatedVisibility(s.cloudIntelligenceEnabled) {
+                Column {
+                    HorizontalDivider(color = Ab.Hairline)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Text(
+                            if (hasKey) "API key saved (encrypted in Keystore)" else "Gemini API key",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Ab.Text,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = keyDraft,
+                            onValueChange = { keyDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            placeholder = {
+                                Text(
+                                    if (hasKey) "•••••••• (enter new key to replace)" else "Paste AIza… key",
+                                    color = Ab.Faint,
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Ab.HairlineHi,
+                                unfocusedBorderColor = Ab.Hairline,
+                                cursorColor = Ab.Text,
+                                focusedTextColor = Ab.Text,
+                                unfocusedTextColor = Ab.Text,
+                            ),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BeepButton(
+                                text = "Save",
+                                modifier = Modifier.weight(1f),
+                                enabled = keyDraft.isNotBlank(),
+                            ) {
+                                vm.saveCloudKey(keyDraft)
+                                hasKey = vm.hasCloudKey()
+                                keyDraft = ""
+                            }
+                            GhostButton(
+                                text = if (testingKey) "Testing…" else "Test key",
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (!testingKey) {
+                                    testingKey = true
+                                    vm.testCloudKey(keyDraft) { _, _ -> testingKey = false }
+                                }
+                            }
+                            if (hasKey) {
+                                GhostButton(
+                                    text = "Clear",
+                                    color = Ab.Red,
+                                    onClick = {
+                                        vm.clearCloudKey()
+                                        hasKey = false
+                                        keyDraft = ""
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ToggleRow(
+                        "Dynamic quick-reply chips",
+                        "Suggest 3 replies mid-call from caller text",
+                        s.cloudDynamicChips,
+                        Ab.Text,
+                    ) { v ->
+                        onUpdate { it.copy(cloudDynamicChips = v) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ToggleRow(
+                        "Post-call 1-line TL;DR",
+                        "Add a short summary and tag in Triage",
+                        s.cloudInboxSummary,
+                        Ab.Text,
+                    ) { v ->
+                        onUpdate { it.copy(cloudInboxSummary = v) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { cloudAdvExpanded = !cloudAdvExpanded }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Advanced", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+                            Text(
+                                if (s.cloudUnknownOnly) "Saved contacts stay 100% local" else "Saved contacts may use Gemini",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (s.cloudUnknownOnly) Ab.Mint else Ab.Amber,
+                            )
+                        }
+                        Icon(Icons.Rounded.ExpandMore, null, tint = Ab.Muted)
+                    }
+                    AnimatedVisibility(cloudAdvExpanded) {
+                        Column {
+                            HorizontalDivider(color = Ab.Hairline)
+                            ToggleRow(
+                                "Unknown callers only",
+                                "Keep saved contacts strictly on-device",
+                                s.cloudUnknownOnly,
+                                Ab.Mint,
+                            ) { wantUnknownOnly ->
+                                if (wantUnknownOnly) {
+                                    // Immediately re-enable local-only guard with no dialog
+                                    onUpdate { it.copy(cloudUnknownOnly = true) }
+                                } else {
+                                    // Show explicit risk confirmation before sending saved contacts to cloud
+                                    showContactsRiskSheet = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         SectionLabel("Tuning", modifier = Modifier.padding(top = 6.dp))
@@ -540,6 +684,46 @@ private fun ScreeningAudioSubscreen(
                     ToggleRow("Block screenshots", "Hide live screening from captures & recents", s.flagSecureScreening, Ab.Text) { v ->
                         onUpdate { it.copy(flagSecureScreening = v) }
                     }
+                }
+            }
+        }
+    }
+
+    if (showContactsRiskSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showContactsRiskSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Color(0xFF13161C),
+            contentColor = Ab.Text,
+        ) {
+            Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
+                Text("Allow saved contacts in cloud?", style = MaterialTheme.typography.titleLarge, color = Ab.Text)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Turning off “Unknown callers only” will send live and post-call transcripts from your saved contacts to Google's Gemini API using your API key.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Ab.Muted,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Caller names and phone numbers are not sent, only the conversation text. You can turn this back on anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ab.Faint,
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    BeepButton("Keep local", Modifier.weight(1f)) {
+                        showContactsRiskSheet = false
+                    }
+                    GhostButton(
+                        text = "Allow contacts",
+                        modifier = Modifier.weight(1f),
+                        color = Ab.Amber,
+                        onClick = {
+                            onUpdate { it.copy(cloudUnknownOnly = false) }
+                            showContactsRiskSheet = false
+                        },
+                    )
                 }
             }
         }

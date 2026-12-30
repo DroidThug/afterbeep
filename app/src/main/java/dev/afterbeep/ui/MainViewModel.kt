@@ -25,6 +25,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TriageApp
     val repo = app.repository
     val engine = app.engine
+    val cloudKeyStore = app.screening.cloudKeyStore
+    private val geminiClient = dev.afterbeep.cloud.GeminiTextClient()
     val player = Player(app)
     val clipsDir: File get() = File(repo.dataDir, "clips").also { it.mkdirs() }
     val knownGreetingFile: File get() = File(repo.dataDir, "known_greeting.wav")
@@ -116,6 +118,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             s.copy(allowlistNumbersJson = arr.toString())
         }
         _toast.value = "Allowed ${vm.displayName} — future calls ring through"
+    }
+
+    fun hasCloudKey(): Boolean = cloudKeyStore.hasKey()
+
+    fun saveCloudKey(key: String) {
+        cloudKeyStore.save(key)
+        _toast.value = if (key.isBlank()) "API key cleared" else "API key saved securely"
+    }
+
+    fun clearCloudKey() {
+        cloudKeyStore.clear()
+        _toast.value = "API key cleared"
+    }
+
+    fun testCloudKey(candidateKey: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val key = candidateKey.trim().ifEmpty { cloudKeyStore.get().orEmpty() }
+        if (key.isEmpty()) {
+            val msg = "Enter or save an API key first"
+            _toast.value = msg
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res = geminiClient.testKey(key)
+            val ok = res.isSuccess
+            val msg = res.getOrElse { it.message ?: "Request failed" }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                _toast.value = msg
+                onResult(ok, msg)
+            }
+        }
     }
 
     fun consumeToast() { _toast.value = null }

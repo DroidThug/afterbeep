@@ -343,6 +343,7 @@ private fun TriageCard(
 
     val snippet = when {
         isBlocked -> "Auto-declined · TRAI 140- prefix"
+        !m.summary.isNullOrBlank() -> m.summary
         else -> m.transcript.firstOrNull { it.fromCaller }?.text?.let { "“$it”" }
             ?: m.transcript.firstOrNull()?.text
     }
@@ -388,6 +389,17 @@ private fun TriageCard(
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(badgeLabel, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = badgeColor)
+                    }
+                    if (!m.category.isNullOrBlank() && !isBlocked) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Ab.Glass2)
+                                .border(1.dp, Ab.Hairline, RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(m.category, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Ab.Mist)
+                        }
                     }
                     if (is1600) {
                         Box(

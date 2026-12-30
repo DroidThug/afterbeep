@@ -382,7 +382,7 @@ private fun FullScreenScreeningUi(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                coord.defaultChips.forEach { chip ->
+                state.chips.ifEmpty { coord.defaultChips }.forEach { chip ->
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(99.dp))

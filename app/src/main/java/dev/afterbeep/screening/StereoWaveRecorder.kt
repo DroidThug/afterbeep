@@ -25,7 +25,7 @@ class StereoWaveRecorder(
     private val callerNumber: String,
     private val startedAtMs: Long = System.currentTimeMillis(),
 ) {
-    private val id: String = buildId(startedAtMs)
+    val id: String = buildId(startedAtMs)
     private val wavTmp = File(inboxDir, "$id.wav.tmp")
     private val wavFinal = File(inboxDir, "$id.wav")
     private val jsonTmp = File(inboxDir, "$id.json.tmp")

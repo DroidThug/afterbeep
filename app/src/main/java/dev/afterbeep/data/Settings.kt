@@ -60,6 +60,12 @@ data class AppSettings(
     val boostSyntheticRing: Boolean = false,
     /** Opt-in: block screenshots & hide live screening screen from recents (FLAG_SECURE). */
     val flagSecureScreening: Boolean = false,
+    /** Opt-in: Phase 4 BYO-key Gemini intelligence (strictly OFF by default). */
+    val cloudIntelligenceEnabled: Boolean = false,
+    val cloudDynamicChips: Boolean = true,
+    val cloudInboxSummary: Boolean = true,
+    /** Hard default: saved contacts stay 100% local unless explicitly opted out via risk dialog. */
+    val cloudUnknownOnly: Boolean = true,
     val greetingText: String = DEFAULT_GREETING,
 ) {
     companion object {
@@ -110,6 +116,10 @@ class SettingsStore(ctx: Context) {
         deadAirHangupSeconds = prefs.getInt("deadAirHangupSeconds", 6).coerceIn(3, 20),
         boostSyntheticRing = prefs.getBoolean("boostSyntheticRing", false),
         flagSecureScreening = prefs.getBoolean("flagSecureScreening", false),
+        cloudIntelligenceEnabled = prefs.getBoolean("cloudIntelligenceEnabled", false),
+        cloudDynamicChips = prefs.getBoolean("cloudDynamicChips", true),
+        cloudInboxSummary = prefs.getBoolean("cloudInboxSummary", true),
+        cloudUnknownOnly = prefs.getBoolean("cloudUnknownOnly", true),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
 
@@ -149,6 +159,10 @@ class SettingsStore(ctx: Context) {
             .putInt("deadAirHangupSeconds", s.deadAirHangupSeconds)
             .putBoolean("boostSyntheticRing", s.boostSyntheticRing)
             .putBoolean("flagSecureScreening", s.flagSecureScreening)
+            .putBoolean("cloudIntelligenceEnabled", s.cloudIntelligenceEnabled)
+            .putBoolean("cloudDynamicChips", s.cloudDynamicChips)
+            .putBoolean("cloudInboxSummary", s.cloudInboxSummary)
+            .putBoolean("cloudUnknownOnly", s.cloudUnknownOnly)
             .putString("greetingText", s.greetingText)
             .apply()
         _state.value = s

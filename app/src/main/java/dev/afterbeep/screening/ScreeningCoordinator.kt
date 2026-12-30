@@ -9,6 +9,8 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import dev.afterbeep.TriageApp
+import dev.afterbeep.cloud.CloudKeyStore
+import dev.afterbeep.cloud.GeminiTextClient
 import dev.afterbeep.data.AppSettings
 import dev.afterbeep.data.Voicemail
 import dev.afterbeep.engine.bridge.BridgeEvent
@@ -54,6 +56,7 @@ data class ScreeningUiState(
     val chimeInEnabled: Boolean = false,
     val syntheticRinging: Boolean = false,
     val liveVoicemailMode: Boolean = false,
+    val chips: List<QuickReplyChip> = emptyList(),
 ) {
     val displayName: String get() = callerName ?: callerNumber.ifBlank { "Unknown caller" }
 }
@@ -83,6 +86,9 @@ class ScreeningCoordinator(private val app: TriageApp) {
         firstSilenceMsProvider = { repo.settings.state.value.deadAirPromptSeconds * 1000L },
         hangupSilenceMsProvider = { repo.settings.state.value.deadAirHangupSeconds * 1000L },
     )
+    val cloudKeyStore = CloudKeyStore(app)
+    private val geminiClient = GeminiTextClient()
+    private var chipJob: Job? = null
 
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
@@ -195,6 +201,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
             callerName = name,
             isTrai1600 = is1600,
             phase = if (manualOffer) ScreeningPhase.RINGING_OFFER else ScreeningPhase.ANSWERING,
+            chips = defaultChips,
         )
         replies.warmUpTts()
         ScreeningService.start(app)
@@ -245,6 +252,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
                     )
                 }
                 ScreeningService.updateNotification(app)
+                maybeRefreshDynamicChips()
             },
             onFirstSpeech = {
                 // Once the caller starts answering, ring locally
@@ -487,14 +495,45 @@ class ScreeningCoordinator(private val app: TriageApp) {
         if (rec != null) persistOrDiscardAsync(rec, isTakeover = false)
     }
 
+    private fun maybeRefreshDynamicChips() {
+        val s = repo.settings.state.value
+        val cur = _state.value
+        if (!cur.active || cur.liveVoicemailMode) return
+        if (!s.cloudIntelligenceEnabled || !s.cloudDynamicChips || !cloudKeyStore.hasKey()) return
+        if (s.cloudUnknownOnly && cur.callerName != null) return
+        val apiKey = cloudKeyStore.get() ?: return
+        val transcriptSnap = cur.transcript
+        val is1600 = cur.isTrai1600
+        val sessionStart = cur.startedAtMs
+        chipJob?.cancel()
+        chipJob = scope.launch(Dispatchers.IO) {
+            val aiChips = geminiClient.suggestChips(apiKey, transcriptSnap, is1600) ?: return@launch
+            val pinnedVoicemail = defaultChips.firstOrNull { it.id == "voicemail" }
+                ?: QuickReplyChip(
+                    "voicemail",
+                    "Take a message",
+                    "I can't pick up right now—please leave a message and I'll get back to you.",
+                )
+            val merged = (aiChips.filterNot { it.label.equals(pinnedVoicemail.label, ignoreCase = true) } + pinnedVoicemail)
+            _state.update { st ->
+                if (!st.active || st.startedAtMs != sessionStart) st
+                else st.copy(chips = merged)
+            }
+        }
+    }
+
     private data class FinalizeSnapshot(
         val recorder: StereoWaveRecorder,
         val transcript: List<TranscriptLine>,
         val liveVoicemailMode: Boolean,
+        val callerName: String?,
+        val isTrai1600: Boolean,
     )
 
     /** Fast, non-blocking teardown safe to call on Main thread; detaches recorder atomically. */
     private fun beginFinalizeSession(): FinalizeSnapshot? {
+        chipJob?.cancel()
+        chipJob = null
         stopSyntheticRing()
         clearDrainWait()
         silenceMonitor.reset()
@@ -505,7 +544,13 @@ class ScreeningCoordinator(private val app: TriageApp) {
 
         val rec = recorderRef.getAndSet(null) ?: return null
         val snap = _state.value
-        return FinalizeSnapshot(rec, snap.transcript, snap.liveVoicemailMode)
+        return FinalizeSnapshot(
+            recorder = rec,
+            transcript = snap.transcript,
+            liveVoicemailMode = snap.liveVoicemailMode,
+            callerName = snap.callerName,
+            isTrai1600 = snap.isTrai1600,
+        )
     }
 
     /** Flush/patch WAV header, rename atomically, write JSON, and refresh Inbox off the Main thread. */
@@ -523,6 +568,22 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 val source = if (snap.liveVoicemailMode) Voicemail.SOURCE_LIVE_VOICEMAIL else Voicemail.SOURCE_SCREENED
                 if (rec.finish(source = source, transcript = snap.transcript)) {
                     repo.refresh()
+                    val s = repo.settings.state.value
+                    if (
+                        s.cloudIntelligenceEnabled &&
+                        s.cloudInboxSummary &&
+                        cloudKeyStore.hasKey() &&
+                        hasCallerLine &&
+                        (!s.cloudUnknownOnly || snap.callerName == null)
+                    ) {
+                        val apiKey = cloudKeyStore.get()
+                        if (apiKey != null) {
+                            val summary = geminiClient.summarizeCall(apiKey, snap.transcript, snap.isTrai1600)
+                            if (summary != null) {
+                                repo.patchSummary(rec.id, summary.summary, summary.category)
+                            }
+                        }
+                    }
                 }
             } else {
                 android.util.Log.i(
