@@ -704,8 +704,8 @@ private fun ToggleRow(
     subtitle: String,
     checked: Boolean,
     accent: Color,
-    onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
