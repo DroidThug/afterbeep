@@ -164,7 +164,7 @@ public final class Engine {
             File tmp = new File(inbox, id + ".json.tmp");
             File dst = new File(inbox, id + ".json");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(o.toString().getBytes(StandardCharsets.UTF_8));
+                fos.write(o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             if (!tmp.renameTo(dst)) {
                 tmp.delete();
