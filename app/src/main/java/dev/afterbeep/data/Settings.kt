@@ -47,6 +47,12 @@ data class AppSettings(
     val contactClipsJson: String = "{}",
     /** Rich metadata per contact clip: tail -> { file, name, script, updatedAt }. */
     val contactClipsMetaJson: String = "{}",
+    /** Dead-air prompt during live screening (10 s silence -> 1x prompt -> 6 s hangup). */
+    val deadAirPromptEnabled: Boolean = true,
+    /** Keep synthetic ring audible during active calls on auto-screen. */
+    val boostSyntheticRing: Boolean = true,
+    /** Opt-in: block screenshots & hide live screening screen from recents (FLAG_SECURE). */
+    val flagSecureScreening: Boolean = false,
     val greetingText: String = DEFAULT_GREETING,
 ) {
     companion object {
@@ -89,6 +95,9 @@ class SettingsStore(ctx: Context) {
         liveScreenContactsJson = prefs.getString("liveScreenContactsJson", "[]") ?: "[]",
         contactClipsJson = prefs.getString("contactClipsJson", "{}") ?: "{}",
         contactClipsMetaJson = prefs.getString("contactClipsMetaJson", "{}") ?: "{}",
+        deadAirPromptEnabled = prefs.getBoolean("deadAirPromptEnabled", true),
+        boostSyntheticRing = prefs.getBoolean("boostSyntheticRing", true),
+        flagSecureScreening = prefs.getBoolean("flagSecureScreening", false),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
 
@@ -120,6 +129,9 @@ class SettingsStore(ctx: Context) {
             .putString("liveScreenContactsJson", s.liveScreenContactsJson)
             .putString("contactClipsJson", s.contactClipsJson)
             .putString("contactClipsMetaJson", s.contactClipsMetaJson)
+            .putBoolean("deadAirPromptEnabled", s.deadAirPromptEnabled)
+            .putBoolean("boostSyntheticRing", s.boostSyntheticRing)
+            .putBoolean("flagSecureScreening", s.flagSecureScreening)
             .putString("greetingText", s.greetingText)
             .apply()
         _state.value = s

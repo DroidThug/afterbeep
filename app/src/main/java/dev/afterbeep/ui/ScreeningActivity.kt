@@ -97,6 +97,9 @@ class ScreeningActivity : ComponentActivity() {
 
         val app = AfterbeepApp.instance
         val coord = app.screening
+        if (app.repository.settings.state.value.flagSecureScreening) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
         if (intent?.getBooleanExtra(EXTRA_START_MANUAL_SCREENING, false) == true) {
             coord.acceptManualScreening()
         }

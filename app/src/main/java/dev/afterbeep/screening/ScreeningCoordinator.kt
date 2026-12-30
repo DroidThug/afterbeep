@@ -433,6 +433,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     private fun handleSilenceAction(action: SilenceMonitor.Action) {
         if (!_state.value.active || _state.value.chimeInEnabled) return
+        if (!repo.settings.state.value.deadAirPromptEnabled) return
         when (action) {
             SilenceMonitor.Action.NONE -> Unit
             SilenceMonitor.Action.PROMPT_CALLER -> {
@@ -541,8 +542,12 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
             val result = runCatching {
                 val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 val rt = RingtoneManager.getRingtone(app, uri)
+                val boost = repo.settings.state.value.boostSyntheticRing
                 rt.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setUsage(
+                        if (boost) AudioAttributes.USAGE_ALARM
+                        else AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 rt.isLooping = true

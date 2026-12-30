@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">Afterbeep</string>
+    <string name="app_name">Triage</string>
     <string name="screen_pill_a11y_description">Shows a floating \"Screen call\" button over the incoming call screen. Does not read screen content or accessibility events.</string>
 </resources>

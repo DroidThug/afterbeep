@@ -1,8 +1,35 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FF0B0C10" android:pathData="M33,48a3,3 0 0,1 6,0v12a3,3 0 0,1 -6,0z" />
-    <path android:fillColor="#FF0B0C10" android:pathData="M42,40a3,3 0 0,1 6,0v28a3,3 0 0,1 -6,0z" />
-    <path android:fillColor="#FF0B0C10" android:pathData="M51,34a3,3 0 0,1 6,0v40a3,3 0 0,1 -6,0z" />
-    <path android:fillColor="#FF0B0C10" android:pathData="M60,43a3,3 0 0,1 6,0v22a3,3 0 0,1 -6,0z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M75,54m-5,0a5,5 0 1,1 10,0a5,5 0 1,1 -10,0" />
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <!-- Subtle incoming white call beam -->
+    <path
+        android:pathData="M48,143 L101,132"
+        android:strokeWidth="6"
+        android:strokeColor="#FFF4F6F9"
+        android:strokeLineCap="round" />
+    <!-- Outgoing 3 triage rays: Mint (cleared), Amber (1600), Coral (screen/spam) -->
+    <path
+        android:pathData="M156,123 L208,116"
+        android:strokeWidth="6"
+        android:strokeColor="#FF43E5A0"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M158,130 L210,136"
+        android:strokeWidth="6"
+        android:strokeColor="#FFF5B041"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M160,137 L205,156"
+        android:strokeWidth="6"
+        android:strokeColor="#FFFF6B4A"
+        android:strokeLineCap="round" />
+    <!-- Rounded glass prism triangle -->
+    <path
+        android:pathData="M122.4,80.2 C124.8,75.9 131.2,75.9 133.6,80.2 L175.4,156.4 C177.7,160.6 174.7,165.8 169.8,165.8 H86.2 C81.3,165.8 78.3,160.6 80.6,156.4 Z"
+        android:fillColor="#B8111317"
+        android:strokeWidth="7"
+        android:strokeColor="#FFF4F6F9"
+        android:strokeLineJoin="round" />
 </vector>

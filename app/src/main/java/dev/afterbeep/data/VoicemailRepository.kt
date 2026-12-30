@@ -34,6 +34,7 @@ data class Voicemail(
         const val SOURCE_VOICEMAIL = "voicemail"
         const val SOURCE_SCREENED = "screened"
         const val SOURCE_LIVE_VOICEMAIL = "live_voicemail"
+        const val SOURCE_BLOCKED = "blocked"
     }
 }
 
@@ -51,6 +52,7 @@ class VoicemailRepository(private val ctx: Context) {
     private val statePrefs = ctx.getSharedPreferences("vm_state", Context.MODE_PRIVATE)
     private val nameCache = java.util.Collections.synchronizedMap(HashMap<String, String?>())
     private val waveCache = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+    private val stereoWaveCache = java.util.concurrent.ConcurrentHashMap<String, Pair<FloatArray, FloatArray>>()
 
     private val _messages = MutableStateFlow<List<Voicemail>>(emptyList())
     val messages: StateFlow<List<Voicemail>> = _messages.asStateFlow()
@@ -58,7 +60,7 @@ class VoicemailRepository(private val ctx: Context) {
     suspend fun refresh() = withContext(Dispatchers.IO) {
         val list = inboxDir.listFiles { f -> f.name.endsWith(".json") && !f.name.endsWith(".tmp") }.orEmpty()
             .mapNotNull { runCatching { parse(it) }.getOrNull() }
-            .filter { it.file.exists() }
+            .filter { it.source == Voicemail.SOURCE_BLOCKED || it.file.exists() }
             .sortedByDescending { it.receivedAt }
         _messages.value = list
     }
@@ -164,7 +166,60 @@ class VoicemailRepository(private val ctx: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun forgetWaveform(file: File) { waveCache.remove(file.path) }
+    fun forgetWaveform(file: File) {
+        waveCache.remove(file.path)
+        stereoWaveCache.remove(file.path)
+    }
+
+    /** Dual-channel normalized RMS buckets (caller/Left, assistant/Right) for StereoWaveform. */
+    suspend fun stereoWaveform(file: File, bars: Int = 46): Pair<FloatArray, FloatArray> = withContext(Dispatchers.IO) {
+        stereoWaveCache[file.path]?.let { return@withContext it }
+        val left = FloatArray(bars)
+        val right = FloatArray(bars)
+        runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                if (raf.length() <= 44) return@use
+                val hdr = ByteArray(44)
+                raf.readFully(hdr)
+                val channels = (((hdr[22].toInt() and 0xff) or ((hdr[23].toInt() and 0xff) shl 8))).coerceIn(1, 2)
+                val frameBytes = channels * 2
+                val dataLen = (raf.length() - 44).coerceAtLeast(0)
+                val frames = (dataLen / frameBytes).toInt()
+                if (frames == 0) return@use
+                val bytes = ByteArray(frames * frameBytes)
+                raf.seek(44); raf.readFully(bytes)
+                val per = (frames / bars).coerceAtLeast(1)
+                var max = 1e-6f
+                for (b in 0 until bars) {
+                    var sumL = 0.0
+                    var sumR = 0.0
+                    val start = b * per
+                    val end = minOf(frames, start + per)
+                    val cnt = (end - start).coerceAtLeast(1)
+                    for (i in start until end) {
+                        val base = i * frameBytes
+                        val l = ((bytes[base].toInt() and 0xff) or (bytes[base + 1].toInt() shl 8)).toShort() / 32768.0
+                        sumL += l * l
+                        if (channels == 2) {
+                            val r = ((bytes[base + 2].toInt() and 0xff) or (bytes[base + 3].toInt() shl 8)).toShort() / 32768.0
+                            sumR += r * r
+                        }
+                    }
+                    left[b] = sqrt(sumL / cnt).toFloat()
+                    right[b] = sqrt(sumR / cnt).toFloat()
+                    if (left[b] > max) max = left[b]
+                    if (right[b] > max) max = right[b]
+                }
+                for (b in 0 until bars) {
+                    left[b] = (left[b] / max).coerceIn(0.05f, 1f)
+                    right[b] = if (channels == 2) (right[b] / max).coerceIn(0.04f, 1f) else 0.04f
+                }
+            }
+        }
+        val pair = left to right
+        stereoWaveCache[file.path] = pair
+        pair
+    }
 
     /** ~[bars] normalized RMS buckets for drawing a waveform (supports mono and stereo PCM16 WAV). */
     suspend fun waveform(file: File, bars: Int = 56): FloatArray = withContext(Dispatchers.IO) {

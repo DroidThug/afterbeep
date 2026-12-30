@@ -1,5 +1,7 @@
 package dev.afterbeep.ui.screens
 
+import android.content.Context
+import android.media.AudioManager
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -11,6 +13,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,17 +27,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Unarchive
-import androidx.compose.material.icons.rounded.Voicemail
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,279 +54,200 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.afterbeep.audio.PlaybackState
 import dev.afterbeep.data.Voicemail
 import dev.afterbeep.engine.EngineStatus
+import dev.afterbeep.engine.routing.CallRouter
 import dev.afterbeep.ui.MainViewModel
 import dev.afterbeep.ui.components.Avatar
+import dev.afterbeep.ui.components.LumaStatusDot
+import dev.afterbeep.ui.components.LumaVeilBackdrop
 import dev.afterbeep.ui.components.PlayButton
 import dev.afterbeep.ui.components.Rings
-import dev.afterbeep.ui.components.StatusPill
-import dev.afterbeep.ui.components.Waveform
+import dev.afterbeep.ui.components.StereoWaveform
+import dev.afterbeep.ui.components.TriagePrismMark
 import dev.afterbeep.ui.components.Wordmark
 import dev.afterbeep.ui.components.formatDuration
 import dev.afterbeep.ui.theme.Ab
+
+private enum class TriageFilter(val label: String) {
+    All("All"), Unread("Unread"), Screened("Screened"), Voicemail("Voicemail"), Blocked("Blocked")
+}
 
 @Composable
 fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, onEngineClick: () -> Unit) {
     val messages by vm.messages.collectAsStateWithLifecycle()
     val status by vm.engineStatus.collectAsStateWithLifecycle()
     val playback by vm.player.state.collectAsStateWithLifecycle()
-    val waves by vm.waves.collectAsStateWithLifecycle()
-    val unread = messages.count { it.unread && !it.archived }
-    // 0 = Unread, 1 = All (inbox), 2 = Archived. Open on Unread whenever something is waiting.
-    var tab by rememberSaveable { mutableStateOf(if (unread > 0) 0 else 1) }
+    val stereoWaves by vm.stereoWaves.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    var filter by rememberSaveable { mutableStateOf(TriageFilter.All) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    // Keep the message you're playing on screen even after it flips to "listened".
-    val list = when (tab) {
-        0 -> messages.filter { !it.archived && (it.unread || it.id == expanded) }
-        1 -> messages.filter { !it.archived }
-        else -> messages.filter { it.archived }
+    var speakerOn by rememberSaveable { mutableStateOf(true) }
+
+    val pool = remember(messages, showArchived) { messages.filter { it.archived == showArchived } }
+    val filtered = remember(pool, filter, expanded) {
+        pool.filter { m ->
+            when (filter) {
+                TriageFilter.All -> true
+                TriageFilter.Unread -> m.unread || m.id == expanded
+                TriageFilter.Screened -> m.source == Voicemail.SOURCE_SCREENED || m.source == Voicemail.SOURCE_LIVE_VOICEMAIL
+                TriageFilter.Voicemail -> m.source == Voicemail.SOURCE_VOICEMAIL
+                TriageFilter.Blocked -> m.source == Voicemail.SOURCE_BLOCKED
+            }
+        }
     }
-    val showArchived = tab == 2
+
+    val unreadCount = pool.count { it.unread }
+    val blockedCount = pool.count { it.source == Voicemail.SOURCE_BLOCKED }
     val listState = rememberLazyListState()
 
     LaunchedEffect(openId, messages.size) {
         if (openId != null && messages.any { it.id == openId }) {
-            tab = if (messages.first { it.id == openId }.archived) 2 else 0; expanded = openId; consumedOpen()
+            val hit = messages.first { it.id == openId }
+            showArchived = hit.archived
+            filter = TriageFilter.All
+            expanded = openId
+            consumedOpen()
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 130.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Wordmark()
-                Spacer(Modifier.weight(1f))
-                EngineIndicator(status, onEngineClick)
-            }
-        }
-        item {
-            Text(
-                if (unread > 0) "$unread unheard ${if (unread == 1) "message" else "messages"}" else "You're all caught up",
-                style = MaterialTheme.typography.bodyMedium, color = Ab.Muted, modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+    Box(Modifier.fillMaxSize().background(Ab.Ink)) {
+        // Subtle AGSL Luma Veil whisper fading quietly behind the top header
+        Box(Modifier.fillMaxWidth().height(210.dp)) {
+            LumaVeilBackdrop(intensity = 0.20f)
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.6f to Ab.Ink.copy(alpha = 0.55f),
+                        1f to Ab.Ink,
+                    )
+                )
             )
         }
-        item {
-            Segmented(
-                listOf("Unread" to unread, "All" to messages.count { !it.archived }, "Archived" to messages.count { it.archived }),
-                tab,
-            ) { tab = it; expanded = null }
-            Spacer(Modifier.height(6.dp))
-        }
-        if (list.isEmpty()) {
-            item { EmptyState(tab, status.running) }
-        } else {
-            items(list, key = { it.id }) { m ->
-                LaunchedEffect(m.id) { vm.loadWave(m) }
-                MessageCard(
-                    m = m,
-                    expanded = expanded == m.id,
-                    wave = waves[m.id],
-                    playback = playback,
-                    onClick = { expanded = if (expanded == m.id) null else m.id },
-                    onPlay = { vm.play(m) },
-                    onSeek = { if (playback.key == m.id) vm.player.seek(it) else { vm.play(m); vm.player.seek(it) } },
-                    onSpeed = vm.player::cycleSpeed,
-                    onCall = { vm.callBack(m) },
-                    onArchive = { vm.archive(m, !m.archived); expanded = null },
-                    onToggleRead = { vm.setUnread(m, !m.unread) },
-                    onDelete = { vm.delete(m); expanded = null },
-                )
-            }
-        }
-    }
-}
 
-@Composable
-private fun EngineIndicator(status: EngineStatus, onClick: () -> Unit) {
-    val (label, color) = when {
-        !status.running -> "Off" to Ab.Red
-        status.state == "ringing" -> "Incoming…" to Ab.Amber
-        status.state in setOf("answering", "greeting", "recording") -> "Taking a message" to Ab.Coral
-        else -> "Listening" to Ab.Mint
-    }
-    StatusPill(label, color, pulsing = status.running, onClick = onClick)
-}
-
-@Composable
-private fun Segmented(options: List<Pair<String, Int>>, selected: Int, onSelect: (Int) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Ab.Surface).border(1.dp, Ab.Outline.copy(0.6f), RoundedCornerShape(50)).padding(4.dp)
-    ) {
-        options.forEachIndexed { i, (label, count) ->
-            val sel = i == selected
-            Row(
-                Modifier.weight(1f).clip(RoundedCornerShape(50))
-                    .background(if (sel) Ab.Surface3 else Color.Transparent)
-                    .clickable { onSelect(i) }.padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = if (sel) Ab.Text else Ab.Muted)
-                if (count > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("$count", style = MaterialTheme.typography.labelMedium, color = if (sel) Ab.Orange else Ab.Faint)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MessageCard(
-    m: Voicemail, expanded: Boolean, wave: FloatArray?, playback: PlaybackState,
-    onClick: () -> Unit, onPlay: () -> Unit, onSeek: (Float) -> Unit, onSpeed: () -> Unit,
-    onCall: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit, onToggleRead: () -> Unit,
-) {
-    val mine = playback.key == m.id
-    var showTranscript by rememberSaveable(m.id) { mutableStateOf(false) }
-    val (badgeLabel, badgeColor) = when (m.source) {
-        Voicemail.SOURCE_LIVE_VOICEMAIL -> "Live VM" to Ab.Coral
-        Voicemail.SOURCE_SCREENED -> "Screened" to Ab.Mint
-        else -> "Voicemail" to Ab.Muted
-    }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(if (expanded) Ab.Surface2 else Ab.Surface)
-            .border(1.dp, if (expanded) Ab.Orange.copy(alpha = 0.35f) else Ab.Outline.copy(0.5f), RoundedCornerShape(24.dp))
-            .clickable(onClick = onClick)
-            .animateContentSize(spring(stiffness = 500f))
-            .padding(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(m.name, m.number.ifBlank { m.id })
-            Spacer(Modifier.width(13.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    m.displayName, style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (m.unread) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    color = Ab.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "${relative(m.receivedAt)} · ${formatDuration(m.durationMs)}",
-                        style = MaterialTheme.typography.bodySmall, color = Ab.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(badgeColor.copy(alpha = 0.16f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
-                        Text(badgeLabel, style = MaterialTheme.typography.labelSmall, color = badgeColor, maxLines = 1)
-                    }
-                }
-            }
-            if (m.unread) Box(Modifier.size(10.dp).clip(CircleShape).background(Ab.Beep))
-            else if (!expanded && wave != null) Waveform(wave.sliceArray(0 until minOf(14, wave.size)), 0f, Modifier.width(52.dp), height = 22.dp)
-        }
-        AnimatedVisibility(expanded, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-            Column(Modifier.padding(top = 16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayButton(mine && playback.playing, 52.dp, onPlay)
-                    Spacer(Modifier.width(14.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().statusBarsPadding(),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
-                        Waveform(wave ?: FloatArray(0), if (mine) playback.progress else 0f, height = 40.dp, onSeek = onSeek)
-                        Spacer(Modifier.height(6.dp))
-                        Row {
-                            Text(
-                                formatDuration(if (mine) playback.positionMs else 0), style = MaterialTheme.typography.labelMedium, color = Ab.Muted,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(formatDuration(m.durationMs), style = MaterialTheme.typography.labelMedium, color = Ab.Faint)
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50)).background(Ab.Surface3).clickable(onClick = onSpeed).padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text("${playback.speed.let { if (it % 1f == 0f) it.toInt().toString() else it.toString() }}×", style = MaterialTheme.typography.labelMedium, color = Ab.Text)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (m.unread) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(Ab.Beep))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Unheard — stays here until you listen", style = MaterialTheme.typography.labelMedium, color = Ab.Amber)
-                    } else {
-                        Text("Listened", style = MaterialTheme.typography.labelMedium, color = Ab.Faint)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (m.unread) "Mark listened" else "Mark unread",
-                        style = MaterialTheme.typography.labelMedium, color = Ab.Muted,
-                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onToggleRead).padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-                if (m.transcript.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Ab.Surface3.copy(alpha = 0.55f))
-                            .clickable { showTranscript = !showTranscript }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                        Wordmark(size = 28)
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            "Transcript (${m.transcript.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Ab.Text,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (showTranscript) "Hide" else "Show",
-                            style = MaterialTheme.typography.labelMedium,
+                            if (showArchived) "${pool.size} archived"
+                            else buildString {
+                                append("$unreadCount unheard")
+                                if (blockedCount > 0) append(" · $blockedCount blocked")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
                             color = Ab.Muted,
                         )
                     }
-                    AnimatedVisibility(showTranscript) {
-                        Column(
+                    // Top-right Archive toggle (cleaner than a 6th filter pill)
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (showArchived) Ab.Glass3 else Ab.Glass1)
+                            .border(1.dp, if (showArchived) Ab.HairlineHi else Ab.Hairline, CircleShape)
+                            .clickable { showArchived = !showArchived; expanded = null },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (showArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                            contentDescription = "Archived",
+                            tint = if (showArchived) Ab.Text else Ab.Muted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    EngineDot(status, onEngineClick)
+                }
+            }
+
+            item {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    TriageFilter.entries.forEach { f ->
+                        val cnt = when (f) {
+                            TriageFilter.All -> pool.size
+                            TriageFilter.Unread -> unreadCount
+                            TriageFilter.Screened -> pool.count { it.source == Voicemail.SOURCE_SCREENED || it.source == Voicemail.SOURCE_LIVE_VOICEMAIL }
+                            TriageFilter.Voicemail -> pool.count { it.source == Voicemail.SOURCE_VOICEMAIL }
+                            TriageFilter.Blocked -> blockedCount
+                        }
+                        val sel = filter == f
+                        Row(
                             Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp, start = 4.dp, end = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                .clip(RoundedCornerShape(50))
+                                .background(if (sel) Ab.Glass3 else Ab.Glass1)
+                                .border(1.dp, if (sel) Ab.HairlineHi else Ab.Hairline, RoundedCornerShape(50))
+                                .clickable { filter = f; expanded = null }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            m.transcript.forEach { line ->
-                                Row(verticalAlignment = Alignment.Top) {
-                                    Text(
-                                        if (line.fromCaller) "Caller" else "You",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (line.fromCaller) Ab.Orange else Ab.Mint,
-                                        modifier = Modifier.width(46.dp).padding(top = 2.dp),
-                                    )
-                                    Text(
-                                        line.text,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Ab.Text.copy(alpha = 0.9f),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
+                            Text(f.label, style = MaterialTheme.typography.labelLarge, color = if (sel) Ab.Text else Ab.Muted)
+                            if (cnt > 0) {
+                                Spacer(Modifier.width(5.dp))
+                                Text("$cnt", style = MaterialTheme.typography.labelSmall, color = if (sel) Ab.Text.copy(0.8f) else Ab.Faint)
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action(Icons.Rounded.Call, "Call back", Ab.Mint, Modifier.weight(1f), enabled = m.number.isNotBlank(), onClick = onCall)
-                    Action(if (m.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive, if (m.archived) "Inbox" else "Archive", Ab.Text, Modifier.weight(1f), onClick = onArchive)
-                    Action(Icons.Rounded.DeleteOutline, "Delete", Ab.Red, Modifier.weight(1f), onClick = onDelete)
+            }
+
+            if (filtered.isEmpty()) {
+                item { EmptyState(showArchived, status.running) }
+            } else {
+                items(filtered, key = { it.id }) { m ->
+                    LaunchedEffect(m.id) { vm.loadWave(m) }
+                    TriageCard(
+                        m = m,
+                        expanded = expanded == m.id,
+                        stereo = stereoWaves[m.id],
+                        playback = playback,
+                        speakerOn = speakerOn,
+                        onToggleSpeaker = {
+                            speakerOn = !speakerOn
+                            runCatching {
+                                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                                @Suppress("DEPRECATION")
+                                am.isSpeakerphoneOn = speakerOn
+                            }
+                        },
+                        onClick = { expanded = if (expanded == m.id) null else m.id },
+                        onPlay = { vm.play(m) },
+                        onSeek = { if (playback.key == m.id) vm.player.seek(it) else { vm.play(m); vm.player.seek(it) } },
+                        onSpeed = vm.player::cycleSpeed,
+                        onCopyLine = { txt -> clipboard.setText(AnnotatedString(txt)) },
+                        onCall = { vm.callBack(m) },
+                        onArchive = { vm.archive(m, !m.archived); expanded = null },
+                        onDelete = { vm.delete(m); expanded = null },
+                    )
                 }
             }
         }
@@ -328,34 +255,271 @@ private fun MessageCard(
 }
 
 @Composable
-private fun Action(icon: ImageVector, label: String, tint: Color, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(
-        modifier.clip(RoundedCornerShape(16.dp)).background(Ab.Surface3.copy(alpha = if (enabled) 1f else 0.4f))
-            .clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+private fun EngineDot(status: EngineStatus, onClick: () -> Unit) {
+    val color = when {
+        !status.running -> Ab.Red
+        status.state in setOf("ringing", "answering", "greeting", "recording") -> Ab.Amber
+        else -> Ab.Mint
+    }
+    LumaStatusDot(color = color, pulsing = true, onClick = onClick)
+}
+
+@Composable
+private fun TriageCard(
+    m: Voicemail,
+    expanded: Boolean,
+    stereo: Pair<FloatArray, FloatArray>?,
+    playback: PlaybackState,
+    speakerOn: Boolean,
+    onToggleSpeaker: () -> Unit,
+    onClick: () -> Unit,
+    onPlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onSpeed: () -> Unit,
+    onCopyLine: (String) -> Unit,
+    onCall: () -> Unit,
+    onArchive: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val mine = playback.key == m.id
+    val isBlocked = m.source == Voicemail.SOURCE_BLOCKED
+    val isScreened = m.source == Voicemail.SOURCE_SCREENED || m.source == Voicemail.SOURCE_LIVE_VOICEMAIL
+    val is1600 = CallRouter.isTrai1600Service(CallRouter.normalizeIndiaDigits(m.number))
+    var showAllLines by rememberSaveable(m.id) { mutableStateOf(false) }
+
+    val (badgeLabel, badgeColor) = when {
+        isBlocked -> "Blocked" to Ab.Red
+        isScreened -> "Screened" to Ab.Coral
+        else -> "Voicemail" to Ab.Slate
+    }
+
+    val snippet = when {
+        isBlocked -> "Auto-declined · TRAI 140- prefix"
+        else -> m.transcript.firstOrNull { it.fromCaller }?.text?.let { "“$it”" }
+            ?: m.transcript.firstOrNull()?.text
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(if (expanded) Ab.Glass2 else Ab.Glass1)
+            .border(1.dp, if (expanded) Ab.HairlineHi else Ab.Hairline, RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+            .animateContentSize(spring(stiffness = 480f))
+            .padding(14.dp)
     ) {
-        Icon(icon, null, tint = tint.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge, color = tint.copy(alpha = if (enabled) 1f else 0.4f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(m.name, m.number.ifBlank { m.id }, size = 42.dp, unread = m.unread)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        m.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (m.unread) FontWeight.SemiBold else FontWeight.Medium,
+                        color = Ab.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${relative(m.receivedAt)} · ${formatDuration(m.durationMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ab.Faint,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(badgeColor.copy(alpha = 0.12f))
+                            .border(1.dp, badgeColor.copy(alpha = 0.25f), RoundedCornerShape(50))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(badgeLabel, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = badgeColor)
+                    }
+                    if (is1600) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Ab.Amber.copy(alpha = 0.12f))
+                                .border(1.dp, Ab.Amber.copy(alpha = 0.26f), RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text("1600", style = MaterialTheme.typography.labelSmall, color = Ab.Amber)
+                        }
+                    }
+                }
+                if (!expanded && !snippet.isNullOrBlank()) {
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        snippet,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ab.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(expanded, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            Column(Modifier.padding(top = 14.dp)) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Ab.Hairline))
+                Spacer(Modifier.height(13.dp))
+
+                if (isBlocked) {
+                    Text(
+                        "Dropped automatically before ringing under Auto-Drop.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ab.Muted,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CardAction("Call back", Ab.Mint, Modifier.weight(1f), enabled = m.number.isNotBlank(), onClick = onCall)
+                        CardAction("Delete", Ab.Red, Modifier.weight(1f), onClick = onDelete)
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PlayButton(mine && playback.playing, 42.dp, onPlay)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            val left = stereo?.first ?: FloatArray(40) { 0.08f }
+                            val right = stereo?.second ?: FloatArray(40) { 0.04f }
+                            StereoWaveform(left, right, if (mine) playback.progress else 0f, height = 44.dp, onSeek = onSeek)
+                            Spacer(Modifier.height(4.dp))
+                            Row {
+                                Text(formatDuration(if (mine) playback.positionMs else 0), style = MaterialTheme.typography.labelSmall, color = Ab.Faint)
+                                Spacer(Modifier.weight(1f))
+                                Text(formatDuration(m.durationMs), style = MaterialTheme.typography.labelSmall, color = Ab.Faint)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MiniPill("${playback.speed.let { if (it % 1f == 0f) it.toInt().toString() else it.toString() }}×", false, onSpeed)
+                        MiniPill(
+                            text = if (speakerOn) "Speaker" else "Earpiece",
+                            active = speakerOn,
+                            onClick = onToggleSpeaker,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        LegendDot(Ab.Text.copy(0.9f), "Caller")
+                        Spacer(Modifier.width(8.dp))
+                        LegendDot(Ab.Coral, "You")
+                    }
+
+                    if (m.transcript.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        val visible = if (showAllLines || m.transcript.size <= 3) m.transcript else m.transcript.take(2)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            visible.forEach { line ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = if (line.fromCaller) Arrangement.Start else Arrangement.End,
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .widthIn(max = 260.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (line.fromCaller) Color(0x55000000) else Ab.Glass2)
+                                            .border(1.dp, Ab.Hairline, RoundedCornerShape(14.dp))
+                                            .clickable { onCopyLine(line.text) }
+                                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(
+                                            line.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (line.fromCaller) Ab.Text.copy(0.94f) else Ab.Text.copy(0.78f),
+                                        )
+                                    }
+                                }
+                            }
+                            if (m.transcript.size > 3) {
+                                Text(
+                                    if (showAllLines) "Collapse transcript" else "Show all ${m.transcript.size} lines",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Ab.Muted,
+                                    modifier = Modifier.clickable { showAllLines = !showAllLines }.padding(vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CardAction("Call back", Ab.Mint, Modifier.weight(1f), enabled = m.number.isNotBlank(), onClick = onCall)
+                        CardAction(if (m.archived) "Restore" else "Archive", Ab.Text, Modifier.weight(1f), onClick = onArchive)
+                        CardAction("Delete", Ab.Red, Modifier.weight(1f), onClick = onDelete)
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun EmptyState(tab: Int, running: Boolean) {
-    val archived = tab == 2
-    Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Rings(size = 190.dp) { Icon(Icons.Rounded.Voicemail, null, tint = Ab.Orange, modifier = Modifier.size(34.dp)) }
+private fun MiniPill(text: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (active) Ab.Glass3 else Ab.Glass1)
+            .border(1.dp, if (active) Ab.HairlineHi else Ab.Hairline, RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(text, style = MaterialTheme.typography.labelMedium, color = if (active) Ab.Text else Ab.Muted)
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(4.dp))
+        Text(label, fontSize = 10.sp, color = Ab.Faint)
+    }
+}
+
+@Composable
+private fun CardAction(label: String, tint: Color, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (tint == Ab.Text) Ab.Glass2 else tint.copy(alpha = 0.09f))
+            .border(1.dp, if (tint == Ab.Text) Ab.Hairline else tint.copy(alpha = 0.20f), RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = tint.copy(alpha = if (enabled) 1f else 0.35f))
+    }
+}
+
+@Composable
+private fun EmptyState(archived: Boolean, running: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(top = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Rings(size = 170.dp) { TriagePrismMark(size = 34.dp) }
         Spacer(Modifier.height(18.dp))
-        Text(when (tab) { 0 -> "All caught up"; 2 -> "Nothing archived"; else -> "No messages yet" }, style = MaterialTheme.typography.titleLarge, color = Ab.Text)
+        Text(
+            if (archived) "Nothing archived" else "All clear",
+            style = MaterialTheme.typography.titleLarge,
+            color = Ab.Text,
+        )
         Spacer(Modifier.height(6.dp))
         Text(
             when {
-                archived -> "Messages you archive will rest here."
-                tab == 0 -> "Every message has been listened to."
-                running -> "When you can't pick up, Afterbeep answers,\nplays your greeting and keeps the message here."
-                else -> "The engine is off — tap the status pill to start it."
+                archived -> "Archived calls stay tucked away here."
+                running -> "Screened calls, voicemails, and blocked\nnumbers will appear here."
+                else -> "Engine is off — tap the status dot to start."
             },
-            style = MaterialTheme.typography.bodyMedium, color = Ab.Muted, textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Ab.Muted,
+            textAlign = TextAlign.Center,
         )
     }
 }

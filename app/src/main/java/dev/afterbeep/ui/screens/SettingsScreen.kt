@@ -2,10 +2,23 @@ package dev.afterbeep.ui.screens
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,344 +30,703 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.afterbeep.AfterbeepApp
 import dev.afterbeep.BuildConfig
+import dev.afterbeep.data.AppSettings
 import dev.afterbeep.ui.MainViewModel
+import dev.afterbeep.ui.ScreenPillAccessibilityService
 import dev.afterbeep.ui.components.BeepButton
-import dev.afterbeep.ui.components.Card
 import dev.afterbeep.ui.components.GhostButton
+import dev.afterbeep.ui.components.LumaStatusDot
 import dev.afterbeep.ui.components.SectionLabel
-import dev.afterbeep.ui.components.StatusPill
 import dev.afterbeep.ui.theme.Ab
 
+private enum class RulesPage { Root, ScreeningAudio, SystemSecurity }
+private enum class InterceptGroup { Unknown, Known }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val status by vm.engineStatus.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.lastError.collectAsStateWithLifecycle()
+    val usb by vm.engine.usbDebug.collectAsStateWithLifecycle()
+    val blocked by vm.engine.grantBlocked.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
-    var pendingContactsToggle by remember { mutableStateOf<String?>(null) }
-    val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
-        val which = pendingContactsToggle
-        pendingContactsToggle = null
+
+    var page by rememberSaveable { mutableStateOf(RulesPage.Root) }
+    var editingGroup by remember { mutableStateOf<InterceptGroup?>(null) }
+    var advExpanded by rememberSaveable { mutableStateOf(false) }
+    var pendingPermTarget by remember { mutableStateOf<String?>(null) }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val which = pendingPermTarget
+        pendingPermTarget = null
         val contactsOk = results[Manifest.permission.READ_CONTACTS] == true ||
-            ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         val micOk = results[Manifest.permission.RECORD_AUDIO] == true ||
-            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (which == "manualScreenOffer") {
-            if (micOk) vm.updateSettings { it.copy(manualScreenOffer = true) }
-        } else if (contactsOk) {
-            vm.updateSettings {
-                when (which) {
-                    "liveScreenUnknown" -> if (micOk) it.copy(liveScreenUnknown = true) else it
-                    "liveScreenKnown" -> if (micOk) it.copy(liveScreenKnown = true) else it
-                    else -> it.copy(starredRingThrough = true)
-                }
-            }
+            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        when (which) {
+            "manualPill" -> if (micOk) vm.updateSettings { it.copy(manualScreenOffer = true) }
+            "starred" -> if (contactsOk) vm.updateSettings { it.copy(starredRingThrough = true) }
+            "unknownNow" -> if (contactsOk && micOk) vm.updateSettings { it.copy(liveScreenUnknown = true, enabled = false) }
+            "knownNow" -> if (contactsOk && micOk) vm.updateSettings { it.copy(liveScreenKnown = true) }
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
-            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 130.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium, color = Ab.Text)
-
-        // ---- engine
-        Card {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Engine", style = MaterialTheme.typography.titleLarge, color = Ab.Text)
-                    Text(
-                        if (status.running) "Answering calls · pid ${status.pid}" else "Not running — calls ring normally",
-                        style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
-                    )
-                }
-                StatusPill(if (status.running) "On" else "Off", if (status.running) Ab.Mint else Ab.Red, status.running)
-            }
-            Spacer(Modifier.height(14.dp))
-            if (busy != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Ab.Orange)
-                    Spacer(Modifier.width(10.dp))
-                    Text(busy!!, style = MaterialTheme.typography.bodyMedium, color = Ab.Text)
-                }
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = {
+            if (targetState == RulesPage.Root) {
+                (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { it / 3 } + fadeOut())
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BeepButton(if (status.running) "Restart" else "Start engine") {
-                        val reason = vm.engine.diagnose()
-                        if (reason != null && s.paired && !reason.startsWith("Connect to Wi-Fi")) {
-                            vm.engine.startWhenReady()
-                            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        } else if (!s.paired) {
-                            vm.updateSettings { it.copy(onboarded = false) }
-                        } else vm.engine.startWhenReady()
-                    }
-                    if (status.running) GhostButton("Stop", color = Ab.Red) { vm.engine.stopEngine() }
-                    GhostButton("Wireless debugging") {
+                (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut())
+            }
+        },
+        label = "rulesPage",
+    ) { current ->
+        when (current) {
+            RulesPage.Root -> RulesRoot(
+                s = s,
+                running = status.running,
+                paired = s.paired,
+                usbDebug = usb,
+                onEngineDot = { page = RulesPage.SystemSecurity },
+                onRestart = {
+                    val reason = vm.engine.diagnose()
+                    if (reason != null && s.paired && !reason.startsWith("Connect to Wi-Fi")) {
+                        vm.engine.startWhenReady()
                         ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }
-            }
-            error?.let {
-                Spacer(Modifier.height(10.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = Ab.Red)
-            }
-            val usb by vm.engine.usbDebug.collectAsStateWithLifecycle()
-            if (s.paired && !usb) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "USB debugging is off — Afterbeep will stop as soon as you leave Wi-Fi. Turn it on in Developer options (no cable needed).",
-                    style = MaterialTheme.typography.bodySmall, color = Ab.Amber,
-                )
-                Spacer(Modifier.height(8.dp))
-                GhostButton("Turn on USB debugging") {
-                    ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }
-            if (!s.paired) {
-                Spacer(Modifier.height(10.dp))
-                GhostButton("Pair with Wireless debugging") { vm.updateSettings { it.copy(onboarded = false) } }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Starting needs Wi-Fi and Wireless debugging for a moment. With USB debugging on, it then keeps running off Wi-Fi until the next reboot. If screened audio ever goes silent or sounds distorted, toggle Airplane Mode on for 5 s → off to reset the modem audio session.",
-                style = MaterialTheme.typography.bodySmall, color = Ab.Faint,
+                    } else if (!s.paired) {
+                        vm.updateSettings { it.copy(onboarded = false) }
+                    } else vm.engine.startWhenReady()
+                },
+                onToggleStarred = { v ->
+                    if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                        pendingPermTarget = "starred"
+                        permLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                    } else vm.updateSettings { it.copy(starredRingThrough = v) }
+                },
+                onOpenGroup = { editingGroup = it },
+                onToggleManualPill = { v ->
+                    if (v && ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        pendingPermTarget = "manualPill"
+                        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    } else vm.updateSettings { it.copy(manualScreenOffer = v) }
+                },
+                onToggleDrop140 = { v -> vm.updateSettings { it.copy(autoDeclineTrai140 = v) } },
+                onOpenScreeningAudio = { page = RulesPage.ScreeningAudio },
+                onOpenSystem = { page = RulesPage.SystemSecurity },
             )
-        }
 
-        // ---- answering
-        SectionLabel("Answering")
-        Card(padding = 6.dp) {
-            ToggleRow("Take messages", "Answer calls I don't pick up", s.enabled) { v -> vm.updateSettings { it.copy(enabled = v) } }
-            Divider()
-            SliderRow("Answer after", "${s.ringSeconds} s of ringing", s.ringSeconds.toFloat(), 3f..40f) { v ->
-                vm.updateSettings { it.copy(ringSeconds = v.toInt()) }
-            }
-            Divider()
-            SliderRow("Longest message", "${s.maxSeconds / 60}:%02d".format(s.maxSeconds % 60), s.maxSeconds.toFloat(), 30f..300f) { v ->
-                vm.updateSettings { it.copy(maxSeconds = (v / 10).toInt() * 10) }
-            }
-        }
-
-        SectionLabel("Privacy & Routing")
-        Card(padding = 6.dp) {
-            ToggleRow("Silent on this phone", "Caller is never played out of my earpiece or speaker", s.silenceLocal) { v ->
-                vm.updateSettings { it.copy(silenceLocal = v) }
-            }
-            Divider()
-            ToggleRow("Favourites ring through", "Starred contacts always ring — never sent to voicemail", s.starredRingThrough) { v ->
-                if (v && ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    pendingContactsToggle = "starredRingThrough"
-                    contactsPerm.launch(arrayOf(Manifest.permission.READ_CONTACTS))
-                } else vm.updateSettings { it.copy(starredRingThrough = v) }
-            }
-            Divider()
-            ToggleRow("Auto-decline TRAI 140- spam", "Opt-in: instantly hang up on 140- telemarketing prefixes", s.autoDeclineTrai140) { v ->
-                vm.updateSettings { it.copy(autoDeclineTrai140 = v) }
-            }
-            Divider()
-            ToggleRow("Tag TRAI 1600- service calls", "Opt-in: show a Bank/Service badge on 1600- transactional calls", s.tagTrai1600) { v ->
-                vm.updateSettings { it.copy(tagTrai1600 = v) }
-            }
-        }
-
-        SectionLabel("Live Screening (Beta)")
-        Card(padding = 6.dp) {
-            ToggleRow(
-                "Show “Screen call” button when ringing",
-                "Opt-in: pops a Screen call button while your phone rings normally so you can choose per call",
-                s.manualScreenOffer,
-            ) { v ->
-                val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (v && needMic) {
-                    pendingContactsToggle = "manualScreenOffer"
-                    contactsPerm.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                } else vm.updateSettings { it.copy(manualScreenOffer = v) }
-            }
-            Divider()
-            ToggleRow("Live-screen unknown callers", "Opt-in: auto-answer unsaved numbers silently, show live transcript, then ring to take over", s.liveScreenUnknown) { v ->
-                val needContacts = ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (v && (needContacts || needMic)) {
-                    pendingContactsToggle = "liveScreenUnknown"
-                    contactsPerm.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO))
-                } else vm.updateSettings { it.copy(liveScreenUnknown = v) }
-            }
-            Divider()
-            ToggleRow("Live-screen saved contacts", "Opt-in: also auto-screen non-starred saved contacts", s.liveScreenKnown) { v ->
-                val needContacts = ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                val needMic = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (v && (needContacts || needMic)) {
-                    pendingContactsToggle = "liveScreenKnown"
-                    contactsPerm.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO))
-                } else vm.updateSettings { it.copy(liveScreenKnown = v) }
-            }
-            Divider()
-            ToggleRow(
-                "Native ColorOS sheet style",
-                if (s.screeningSheetStyle == "coloros") "Pure neutral dark glass with standard green/red call buttons"
-                else "Using Afterbeep warm amber/coral theme on the screening sheet",
-                s.screeningSheetStyle == "coloros",
-            ) { v ->
-                vm.updateSettings { it.copy(screeningSheetStyle = if (v) "coloros" else "afterbeep") }
-            }
-            Divider()
-            SliderRow("Reply onset pad", "${s.ttsLeadPadMs} ms lead before speech", s.ttsLeadPadMs.toFloat(), 0f..300f) { v ->
-                vm.updateSettings { it.copy(ttsLeadPadMs = (v / 10).toInt() * 10) }
-            }
-            Divider()
-            val dbfsLabel = if (s.comfortNoiseLsb <= 0) "Off (digital zero)" else {
-                val db = (20.0 * kotlin.math.log10(s.comfortNoiseLsb / 32768.0)).toInt()
-                "${s.comfortNoiseLsb} LSB (~$db dBFS)"
-            }
-            SliderRow("Comfort noise floor", dbfsLabel, s.comfortNoiseLsb.toFloat(), 0f..64f) { v ->
-                vm.updateSettings { it.copy(comfortNoiseLsb = v.toInt()) }
-            }
-        }
-        Card {
-            Text("Live screening alerts", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
-            Text(
-                "Turn on Banners and Lock screen for Live call screening so the Screen call button and screening overlay pop up reliably on ColorOS.",
-                style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GhostButton("Notification settings") {
+            RulesPage.ScreeningAudio -> ScreeningAudioSubscreen(
+                s = s,
+                advExpanded = advExpanded,
+                onToggleAdv = { advExpanded = !advExpanded },
+                onBack = { page = RulesPage.Root },
+                onUpdate = { block -> vm.updateSettings(block) },
+                onOpenNotif = {
                     ctx.startActivity(
                         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                             .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-                            .putExtra(Settings.EXTRA_CHANNEL_ID, dev.afterbeep.AfterbeepApp.CH_SCREENING)
+                            .putExtra(Settings.EXTRA_CHANNEL_ID, AfterbeepApp.CH_SCREENING)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
-                }
-                val canOverlay = Settings.canDrawOverlays(ctx)
-                GhostButton(if (canOverlay) "Overlay: On" else "Allow overlay") {
+                },
+                onOpenOverlay = {
                     ctx.startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            android.net.Uri.parse("package:${ctx.packageName}"),
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
+                },
+                onOpenA11y = {
+                    ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                },
+            )
+
+            RulesPage.SystemSecurity -> SystemSecuritySubscreen(
+                s = s,
+                running = status.running,
+                pid = status.pid,
+                busy = busy,
+                error = error,
+                hasSecureSettings = vm.engine.hasSecureSettings,
+                grantBlocked = blocked,
+                onBack = { page = RulesPage.Root },
+                onRestart = {
+                    val reason = vm.engine.diagnose()
+                    if (reason != null && s.paired && !reason.startsWith("Connect to Wi-Fi")) {
+                        vm.engine.startWhenReady()
+                        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } else if (!s.paired) {
+                        vm.updateSettings { it.copy(onboarded = false) }
+                    } else vm.engine.startWhenReady()
+                },
+                onStop = { vm.engine.stopEngine() },
+                onDebug = {
+                    ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                },
+                onToggleStatusNotif = { v ->
+                    vm.updateSettings { it.copy(statusNotification = v) }
+                    if (v) dev.afterbeep.engine.StatusService.start(ctx) else dev.afterbeep.engine.StatusService.stop(ctx)
+                },
+                onAddTile = {
+                    ctx.getSystemService(android.app.StatusBarManager::class.java).requestAddTileService(
+                        android.content.ComponentName(ctx, dev.afterbeep.engine.VoicemailTile::class.java),
+                        "Triage",
+                        android.graphics.drawable.Icon.createWithResource(ctx, dev.afterbeep.R.drawable.ic_stat_beep),
+                        ctx.mainExecutor,
+                    ) { }
+                },
+                onToggleLockDbg = { v -> vm.updateSettings { it.copy(lockDebugging = v) } },
+                onToggleAutoBoot = { v -> vm.updateSettings { it.copy(autoStart = v) } },
+            )
+        }
+    }
+
+    // Option A: Tap-to-configure Intercept Bottom Sheet
+    val group = editingGroup
+    if (group != null) {
+        val isUnknown = group == InterceptGroup.Unknown
+        val currentMode = if (isUnknown) {
+            when {
+                s.liveScreenUnknown -> "now"
+                s.enabled -> "delay"
+                else -> "off"
+            }
+        } else {
+            when {
+                s.liveScreenKnown -> "now"
+                s.enabled -> "delay"
+                else -> "off"
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { editingGroup = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Color(0xFF13161C),
+            contentColor = Ab.Text,
+        ) {
+            Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 34.dp)) {
+                Text(
+                    if (isUnknown) "Unknown callers" else "Saved contacts",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Ab.Text,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    if (isUnknown) "Unsaved numbers" else "Non-starred contacts",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ab.Muted,
+                )
+                Spacer(Modifier.height(16.dp))
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Ab.Glass1)
+                        .border(1.dp, Ab.Hairline, RoundedCornerShape(20.dp))
+                ) {
+                    ModeOptionRow("Ring normally", "Do not intercept automatically", currentMode == "off") {
+                        vm.updateSettings {
+                            if (isUnknown) it.copy(liveScreenUnknown = false, enabled = false)
+                            else it.copy(liveScreenKnown = false)
+                        }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ModeOptionRow("Voicemail after ${s.ringSeconds}s", "Answer silently and record a message", currentMode == "delay") {
+                        vm.updateSettings {
+                            if (isUnknown) it.copy(liveScreenUnknown = false, enabled = true)
+                            else it.copy(liveScreenKnown = false, enabled = true)
+                        }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ModeOptionRow("Screen immediately", "Live captions with instant takeover", currentMode == "now") {
+                        val needC = ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+                        val needM = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                        if (needC || needM) {
+                            pendingPermTarget = if (isUnknown) "unknownNow" else "knownNow"
+                            permLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO))
+                        } else {
+                            vm.updateSettings {
+                                if (isUnknown) it.copy(liveScreenUnknown = true)
+                                else it.copy(liveScreenKnown = true)
+                            }
+                        }
+                    }
+                }
+
+                // Sliders live strictly inside the Voicemail delay option (hidden elsewhere!)
+                AnimatedVisibility(visible = currentMode == "delay") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Ab.Glass1)
+                            .border(1.dp, Ab.Hairline, RoundedCornerShape(20.dp))
+                    ) {
+                        SliderRow("Answer after", "${s.ringSeconds} s", s.ringSeconds.toFloat(), 3f..40f) { v ->
+                            vm.updateSettings { it.copy(ringSeconds = v.toInt()) }
+                        }
+                        HorizontalDivider(color = Ab.Hairline)
+                        SliderRow("Longest message", "${s.maxSeconds / 60}:%02d".format(s.maxSeconds % 60), s.maxSeconds.toFloat(), 30f..300f) { v ->
+                            vm.updateSettings { it.copy(maxSeconds = (v / 10).toInt() * 10) }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                BeepButton("Done", Modifier.fillMaxWidth()) { editingGroup = null }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RulesRoot(
+    s: AppSettings,
+    running: Boolean,
+    paired: Boolean,
+    usbDebug: Boolean,
+    onEngineDot: () -> Unit,
+    onRestart: () -> Unit,
+    onToggleStarred: (Boolean) -> Unit,
+    onOpenGroup: (InterceptGroup) -> Unit,
+    onToggleManualPill: (Boolean) -> Unit,
+    onToggleDrop140: (Boolean) -> Unit,
+    onOpenScreeningAudio: () -> Unit,
+    onOpenSystem: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Ab.Ink)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 134.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Rules", style = MaterialTheme.typography.headlineMedium, color = Ab.Text)
+                Text("How incoming calls are handled", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+            }
+            LumaStatusDot(
+                color = if (running) Ab.Mint else Ab.Red,
+                pulsing = true,
+                onClick = onEngineDot,
+            )
+        }
+
+        // Conditional banner: ONLY shown when offline or USB debugging is off
+        if (!running) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Ab.Red.copy(alpha = 0.10f))
+                    .border(1.dp, Ab.Red.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(Ab.Red))
+                Spacer(Modifier.width(10.dp))
+                Text("Bridge offline — calls ring normally", style = MaterialTheme.typography.bodySmall, color = Ab.Text, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Ab.Text)
+                        .clickable(onClick = onRestart)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(if (paired) "Restart" else "Pair", style = MaterialTheme.typography.labelMedium, color = Ab.Ink)
                 }
             }
-        }
-
-        SectionLabel("Alerts")
-        Card(padding = 6.dp) {
-            ToggleRow(
-                "Status notification", "Always shows whether voicemail is On or Off — no surprises",
-                s.statusNotification,
-            ) { v ->
-                vm.updateSettings { it.copy(statusNotification = v) }
-                if (v) dev.afterbeep.engine.StatusService.start(ctx) else dev.afterbeep.engine.StatusService.stop(ctx)
-            }
-        }
-        Card {
-            Text("Quick Settings tile", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
-            Text(
-                "A “Voicemail · On/Off” tile at the very top of the pull-down — always visible, above every notification.",
-                style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
-            )
-            Spacer(Modifier.height(12.dp))
-            GhostButton("Add to Quick Settings") {
-                ctx.getSystemService(android.app.StatusBarManager::class.java).requestAddTileService(
-                    android.content.ComponentName(ctx, dev.afterbeep.engine.VoicemailTile::class.java),
-                    "Voicemail",
-                    android.graphics.drawable.Icon.createWithResource(ctx, dev.afterbeep.R.drawable.ic_stat_beep),
-                    ctx.mainExecutor,
-                ) { }
-            }
-        }
-        Card {
-            Text("New voicemail notifications", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
-            Text(
-                "OnePlus hides pop-up banners for new apps. Open settings and turn on Banners, Lock screen and Sound so every message pings you.",
-                style = MaterialTheme.typography.bodySmall, color = Ab.Muted,
-            )
-            Spacer(Modifier.height(12.dp))
-            GhostButton("Notification settings") {
-                ctx.startActivity(
-                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-                        .putExtra(Settings.EXTRA_CHANNEL_ID, dev.afterbeep.AfterbeepApp.CH_MESSAGES)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+        } else if (paired && !usbDebug) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Ab.Amber.copy(alpha = 0.10f))
+                    .border(1.dp, Ab.Amber.copy(alpha = 0.26f), RoundedCornerShape(18.dp))
+                    .clickable(onClick = onEngineDot)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(Ab.Amber))
+                Spacer(Modifier.width(10.dp))
+                Text("USB debugging is off — engine stops off Wi-Fi", style = MaterialTheme.typography.bodySmall, color = Ab.Text, modifier = Modifier.weight(1f))
             }
         }
 
-        SectionLabel("Security")
-        Card(padding = 6.dp) {
-            ToggleRow(
-                "Lock debugging to trusted devices",
-                "Rejects every “Allow debugging?” prompt instantly — strangers on Wi-Fi or a USB cable can't get in, even if you tap Allow by mistake. Add your own computer with Wireless debugging → Pair with code.",
-                s.lockDebugging,
-            ) { v -> vm.updateSettings { it.copy(lockDebugging = v) } }
+        // Tier 1: Ring Through
+        SectionLabel("Ring Through", dotColor = Ab.Mint, modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            ToggleRow("Starred contacts", "Always ring normally — never intercepted", s.starredRingThrough, Ab.Mint, onToggleStarred)
         }
 
-        SectionLabel("After a reboot")
-        Card(padding = 6.dp) {
-            ToggleRow(
-                "Restart automatically",
-                if (vm.engine.hasSecureSettings) "Flips Wireless debugging on for a few seconds on Wi-Fi, then off"
-                else "Needs a one-time permission — start the engine once and it's granted",
-                s.autoStart && vm.engine.hasSecureSettings, enabled = vm.engine.hasSecureSettings,
-            ) { v -> vm.updateSettings { it.copy(autoStart = v) } }
-            val blocked by vm.engine.grantBlocked.collectAsStateWithLifecycle()
-            if (blocked && !vm.engine.hasSecureSettings) {
-                Text(
-                    "Your phone blocked the permission. Turn on Developer options → “Disable permission monitoring”, then tap Restart above.",
-                    style = MaterialTheme.typography.bodySmall, color = Ab.Amber,
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                )
+        // Tier 2: Intercept (Unified Screen + Voicemail — Option A tap-to-configure rows!)
+        SectionLabel("Intercept", dotColor = Ab.Coral, modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            val unkLabel = when {
+                s.liveScreenUnknown -> "Screen now"
+                s.enabled -> "After ${s.ringSeconds}s"
+                else -> "Ring norm."
             }
+            val knownLabel = when {
+                s.liveScreenKnown -> "Screen now"
+                s.enabled -> "After ${s.ringSeconds}s"
+                else -> "Ring norm."
+            }
+            NavRow("Unknown callers", "Unsaved numbers", unkLabel) { onOpenGroup(InterceptGroup.Unknown) }
+            HorizontalDivider(color = Ab.Hairline)
+            NavRow("Saved contacts", "Non-starred contacts", knownLabel) { onOpenGroup(InterceptGroup.Known) }
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow("“Screen call” pill", "Show while ringing, locked & unlocked", s.manualScreenOffer, Ab.Coral, onToggleManualPill)
         }
 
-        Spacer(Modifier.height(4.dp))
+        // Tier 3: Auto-Drop
+        SectionLabel("Auto-Drop", dotColor = Ab.Red, modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            ToggleRow("Decline TRAI 140- spam", "Drops immediately and logs to Blocked", s.autoDeclineTrai140, Ab.Red, onToggleDrop140)
+        }
+
+        // Sub-screens
+        SectionLabel("More", modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            NavRow("Screening & Audio", "Dead-air prompt, ring boost, tuning", "") { onOpenScreeningAudio() }
+            HorizontalDivider(color = Ab.Hairline)
+            NavRow("System & Security", "Engine controls, debugging lock, reboot", "") { onOpenSystem() }
+        }
+
         Text(
-            "Afterbeep ${BuildConfig.VERSION_NAME} · everything stays on this phone",
-            style = MaterialTheme.typography.bodySmall, color = Ab.Faint, modifier = Modifier.padding(start = 6.dp),
+            "Triage ${BuildConfig.VERSION_NAME} · On-device",
+            style = MaterialTheme.typography.bodySmall,
+            color = Ab.Faint,
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
 }
 
 @Composable
-private fun Divider() = HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Ab.Outline.copy(alpha = 0.6f))
+private fun ScreeningAudioSubscreen(
+    s: AppSettings,
+    advExpanded: Boolean,
+    onToggleAdv: () -> Unit,
+    onBack: () -> Unit,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    onOpenNotif: () -> Unit,
+    onOpenOverlay: () -> Unit,
+    onOpenA11y: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val overlayOk = Settings.canDrawOverlays(ctx)
+    val pillOk = ScreenPillAccessibilityService.instance != null
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Ab.Ink)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SubHeader("Screening & Audio", onBack)
+        GlassGroup {
+            ToggleRow("Silent on this phone", "Caller audio stays off earpiece and speaker", s.silenceLocal, Ab.Text) { v ->
+                onUpdate { it.copy(silenceLocal = v) }
+            }
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow("Dead-air prompt", "Ask once after 10 s silence, end 6 s later", s.deadAirPromptEnabled, Ab.Text) { v ->
+                onUpdate { it.copy(deadAirPromptEnabled = v) }
+            }
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow("Boost ring on auto-screen", "Keep synthetic ring audible during calls", s.boostSyntheticRing, Ab.Text) { v ->
+                onUpdate { it.copy(boostSyntheticRing = v) }
+            }
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow("Tag TRAI 1600- calls", "Badge bank & service calls in Triage", s.tagTrai1600, Ab.Amber) { v ->
+                onUpdate { it.copy(tagTrai1600 = v) }
+            }
+        }
+
+        SectionLabel("Permissions", modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            NavRow("Dialer pill", if (pillOk) "Active on lock screen" else "Tap to enable in Accessibility", if (pillOk) "On" else "Off", trailingColor = if (pillOk) Ab.Mint else Ab.Amber, onClick = onOpenA11y)
+            HorizontalDivider(color = Ab.Hairline)
+            NavRow("Overlay", if (overlayOk) "Allowed" else "Tap to allow", if (overlayOk) "On" else "Off", trailingColor = if (overlayOk) Ab.Mint else Ab.Amber, onClick = onOpenOverlay)
+            HorizontalDivider(color = Ab.Hairline)
+            NavRow("Call screening alerts", "Banners & lock-screen display", "", onClick = onOpenNotif)
+        }
+
+        SectionLabel("Tuning", modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onToggleAdv).padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Advanced Audio", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+                    Text("Lead pad, comfort noise, screenshot privacy", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+                }
+                Icon(Icons.Rounded.ExpandMore, null, tint = Ab.Muted)
+            }
+            AnimatedVisibility(advExpanded) {
+                Column {
+                    HorizontalDivider(color = Ab.Hairline)
+                    SliderRow("Reply onset pad", "${s.ttsLeadPadMs} ms", s.ttsLeadPadMs.toFloat(), 0f..300f) { v ->
+                        onUpdate { it.copy(ttsLeadPadMs = (v / 10).toInt() * 10) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    val dbfsLabel = if (s.comfortNoiseLsb <= 0) "Off" else {
+                        val db = (20.0 * kotlin.math.log10(s.comfortNoiseLsb / 32768.0)).toInt()
+                        "${s.comfortNoiseLsb} LSB ($db dBFS)"
+                    }
+                    SliderRow("Comfort noise floor", dbfsLabel, s.comfortNoiseLsb.toFloat(), 0f..64f) { v ->
+                        onUpdate { it.copy(comfortNoiseLsb = v.toInt()) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ToggleRow("Block screenshots", "Hide live screening from captures & recents", s.flagSecureScreening, Ab.Text) { v ->
+                        onUpdate { it.copy(flagSecureScreening = v) }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
-private fun ToggleRow(title: String, subtitle: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun SystemSecuritySubscreen(
+    s: AppSettings,
+    running: Boolean,
+    pid: Int?,
+    busy: String?,
+    error: String?,
+    hasSecureSettings: Boolean,
+    grantBlocked: Boolean,
+    onBack: () -> Unit,
+    onRestart: () -> Unit,
+    onStop: () -> Unit,
+    onDebug: () -> Unit,
+    onToggleStatusNotif: (Boolean) -> Unit,
+    onAddTile: () -> Unit,
+    onToggleLockDbg: (Boolean) -> Unit,
+    onToggleAutoBoot: (Boolean) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Ab.Ink)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SubHeader("System & Security", onBack)
+
+        SectionLabel("Engine")
+        GlassGroup(padding = 14.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (running) "Listening" else "Offline", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+                    Text(
+                        if (running && pid != null) "On-device call bridge · pid $pid" else "On-device call bridge",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ab.Muted,
+                    )
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background((if (running) Ab.Mint else Ab.Red).copy(alpha = 0.12f))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(if (running) "Healthy" else "Stopped", style = MaterialTheme.typography.labelSmall, color = if (running) Ab.Mint else Ab.Red)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            if (busy != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Ab.Text)
+                    Spacer(Modifier.width(10.dp))
+                    Text(busy, style = MaterialTheme.typography.bodySmall, color = Ab.Text)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BeepButton(if (running) "Restart" else "Start", Modifier.weight(1f), onClick = onRestart)
+                    if (running) GhostButton("Stop", Modifier.weight(1f), color = Ab.Red, onClick = onStop)
+                    GhostButton("Debug", Modifier.weight(1f), onClick = onDebug)
+                }
+            }
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = Ab.Red)
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "If screened audio ever sounds silent or distorted, toggle Airplane Mode on for 5 s → off to reset the modem audio session.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Ab.Faint,
+            )
+        }
+
+        SectionLabel("System", modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            ToggleRow("Status notification", "Always show whether Triage is active", s.statusNotification, Ab.Text, onToggleStatusNotif)
+            HorizontalDivider(color = Ab.Hairline)
+            NavRow("Quick Settings tile", "Add Triage on/off to pull-down shade", "Add", onClick = onAddTile)
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow("Lock debugging to trusted devices", "Auto-reject unknown USB or Wi-Fi prompts", s.lockDebugging, Ab.Text, onToggleLockDbg)
+            HorizontalDivider(color = Ab.Hairline)
+            ToggleRow(
+                "Restart after reboot",
+                if (hasSecureSettings) "Re-arm quietly on Wi-Fi after startup" else "Start engine once to grant permission",
+                s.autoStart && hasSecureSettings,
+                Ab.Text,
+                enabled = hasSecureSettings,
+                onChange = onToggleAutoBoot,
+            )
+            if (grantBlocked && !hasSecureSettings) {
+                Text(
+                    "Turn on Developer options → Disable permission monitoring, then tap Restart.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ab.Amber,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubHeader(title: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).background(Ab.Glass1).border(1.dp, Ab.Hairline, CircleShape).clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Ab.Text, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge, color = Ab.Text)
+    }
+}
+
+@Composable
+private fun GlassGroup(padding: androidx.compose.ui.unit.Dp = 0.dp, content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(Ab.Glass1)
+            .border(1.dp, Ab.Hairline, RoundedCornerShape(22.dp))
+            .padding(padding)
+    ) { content() }
+}
+
+@Composable
+private fun NavRow(title: String, subtitle: String, trailing: String, trailingColor: Color = Ab.Muted, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+        }
+        if (trailing.isNotBlank()) {
+            Text(trailing, style = MaterialTheme.typography.labelMedium, color = trailingColor)
+            Spacer(Modifier.width(4.dp))
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = Ab.Faint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun ModeOptionRow(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+        }
+        if (selected) {
+            Icon(Icons.Rounded.Check, null, tint = Ab.Text, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = if (enabled) Ab.Text else Ab.Faint)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
         }
         Spacer(Modifier.width(12.dp))
         Switch(
-            checked, onChange, enabled = enabled,
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Ab.Ink, checkedTrackColor = Ab.Orange, checkedBorderColor = Ab.Orange,
-                uncheckedThumbColor = Ab.Muted, uncheckedTrackColor = Ab.Surface3, uncheckedBorderColor = Ab.Outline,
+                checkedThumbColor = Ab.Ink,
+                checkedTrackColor = accent,
+                checkedBorderColor = accent,
+                uncheckedThumbColor = Ab.Muted,
+                uncheckedTrackColor = Ab.Glass2,
+                uncheckedBorderColor = Ab.Hairline,
             ),
         )
     }
@@ -366,11 +738,17 @@ private fun SliderRow(title: String, value: String, current: Float, range: Close
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = Ab.Text, modifier = Modifier.weight(1f))
-            Text(value, style = MaterialTheme.typography.labelLarge, color = Ab.Orange)
+            Text(value, style = MaterialTheme.typography.labelMedium, color = Ab.Muted)
         }
         Slider(
-            value = v, onValueChange = { v = it; onDone(it) }, valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = Ab.Amber, activeTrackColor = Ab.Orange, inactiveTrackColor = Ab.Surface3),
+            value = v,
+            onValueChange = { v = it; onDone(it) },
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = Ab.Text,
+                activeTrackColor = Ab.Text.copy(alpha = 0.85f),
+                inactiveTrackColor = Ab.Glass2,
+            ),
         )
     }
 }

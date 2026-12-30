@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,10 +43,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.afterbeep.ui.components.TriagePrismMark
 import dev.afterbeep.ui.screens.GreetingScreen
 import dev.afterbeep.ui.screens.InboxScreen
 import dev.afterbeep.ui.screens.SettingsScreen
@@ -92,17 +95,17 @@ class MainActivity : ComponentActivity() {
     companion object { const val EXTRA_OPEN_ID = "open_id"; const val EXTRA_START = "start_engine" }
 }
 
-enum class Tab(val label: String) { Inbox("Inbox"), Greeting("Greeting"), Settings("Settings") }
+enum class Tab(val label: String) { Triage("Triage"), Voices("Voices"), Rules("Rules") }
 
 @Composable
 private fun Root(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
     val snack = remember { SnackbarHostState() }
-    var tab by rememberSaveable { mutableStateOf(Tab.Inbox) }
+    var tab by rememberSaveable { mutableStateOf(Tab.Triage) }
 
     LaunchedEffect(toast) { toast?.let { snack.showSnackbar(it); vm.consumeToast() } }
-    LaunchedEffect(openId) { if (openId != null) tab = Tab.Inbox }
+    LaunchedEffect(openId) { if (openId != null) tab = Tab.Triage }
 
     Box(Modifier.fillMaxSize().background(Ab.Ink)) {
         if (!settings.onboarded) {
@@ -110,14 +113,28 @@ private fun Root(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit) {
         } else {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
-                    Tab.Inbox -> InboxScreen(vm, openId, consumedOpen) { tab = Tab.Settings }
-                    Tab.Greeting -> GreetingScreen(vm)
-                    Tab.Settings -> SettingsScreen(vm)
+                    Tab.Triage -> InboxScreen(vm, openId, consumedOpen) { tab = Tab.Rules }
+                    Tab.Voices -> GreetingScreen(vm)
+                    Tab.Rules -> SettingsScreen(vm)
                 }
             }
+            // Bottom obsidian scrim prevents text from visibly colliding behind the floating dock
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(118.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.55f to Ab.Ink.copy(alpha = 0.88f),
+                            1f to Ab.Ink,
+                        )
+                    )
+            )
             NavBar(tab, Modifier.align(Alignment.BottomCenter)) { tab = it }
         }
-        SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
+        SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp))
     }
 }
 
@@ -126,28 +143,32 @@ private fun NavBar(current: Tab, modifier: Modifier, onSelect: (Tab) -> Unit) {
     Row(
         modifier
             .navigationBarsPadding()
-            .padding(bottom = 14.dp)
+            .padding(bottom = 16.dp)
             .clip(RoundedCornerShape(50))
-            .background(Ab.Surface2.copy(alpha = 0.96f))
-            .border(1.dp, Ab.Outline, RoundedCornerShape(50))
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .background(Color(0xD8101218))
+            .border(1.dp, Ab.Hairline, RoundedCornerShape(50))
+            .padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Tab.entries.forEach { t ->
             val sel = t == current
-            val icon = when (t) { Tab.Inbox -> Icons.Rounded.Inbox; Tab.Greeting -> Icons.Rounded.GraphicEq; Tab.Settings -> Icons.Rounded.Tune }
             Row(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (sel) Ab.BeepH else androidx.compose.ui.graphics.SolidColor(Color.Transparent))
+                    .background(if (sel) Ab.Glass3 else Color.Transparent)
+                    .then(if (sel) Modifier.border(1.dp, Ab.Hairline, RoundedCornerShape(50)) else Modifier)
                     .clickable { onSelect(t) }
-                    .padding(horizontal = if (sel) 18.dp else 16.dp, vertical = 11.dp),
+                    .padding(horizontal = if (sel) 16.dp else 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(icon, t.label, tint = if (sel) Ab.Ink else Ab.Muted, modifier = Modifier.size(21.dp))
+                when (t) {
+                    Tab.Triage -> TriagePrismMark(size = 18.dp, monochrome = true)
+                    Tab.Voices -> Icon(Icons.Rounded.GraphicEq, t.label, tint = if (sel) Ab.Text else Ab.Muted, modifier = Modifier.size(18.dp))
+                    Tab.Rules -> Icon(Icons.Rounded.Tune, t.label, tint = if (sel) Ab.Text else Ab.Muted, modifier = Modifier.size(18.dp))
+                }
                 if (sel) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(t.label, style = MaterialTheme.typography.labelLarge, color = Ab.Ink)
+                    Spacer(Modifier.width(7.dp))
+                    Text(t.label, style = MaterialTheme.typography.labelLarge, color = Ab.Text)
                 }
             }
         }

@@ -44,6 +44,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _waves = MutableStateFlow<Map<String, FloatArray>>(emptyMap())
     val waves: StateFlow<Map<String, FloatArray>> = _waves.asStateFlow()
 
+    private val _stereoWaves = MutableStateFlow<Map<String, Pair<FloatArray, FloatArray>>>(emptyMap())
+    val stereoWaves: StateFlow<Map<String, Pair<FloatArray, FloatArray>>> = _stereoWaves.asStateFlow()
+
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
 
@@ -67,8 +70,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadWave(vm: Voicemail) {
-        if (_waves.value.containsKey(vm.id)) return
-        viewModelScope.launch { _waves.value = _waves.value + (vm.id to repo.waveform(vm.file)) }
+        if (vm.source == Voicemail.SOURCE_BLOCKED) return
+        if (!_waves.value.containsKey(vm.id)) {
+            viewModelScope.launch { _waves.value = _waves.value + (vm.id to repo.waveform(vm.file)) }
+        }
+        if (!_stereoWaves.value.containsKey(vm.id)) {
+            viewModelScope.launch { _stereoWaves.value = _stereoWaves.value + (vm.id to repo.stereoWaveform(vm.file)) }
+        }
     }
 
     fun play(vm: Voicemail) = player.toggle(vm.id, vm.file)
