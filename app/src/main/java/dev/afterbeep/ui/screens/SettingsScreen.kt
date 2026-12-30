@@ -400,7 +400,7 @@ private fun RulesRoot(
         // Tier 1: Ring Through
         SectionLabel("Ring Through", dotColor = Ab.Mint, modifier = Modifier.padding(top = 6.dp))
         GlassGroup {
-            ToggleRow("Starred contacts", "Always ring normally — never intercepted", s.starredRingThrough, Ab.Mint, onToggleStarred)
+            ToggleRow("Starred contacts", "Always ring normally — never intercepted", s.starredRingThrough, Ab.Mint, onChange = onToggleStarred)
         }
 
         // Tier 2: Intercept (Unified Screen + Voicemail — Option A tap-to-configure rows!)
@@ -420,13 +420,13 @@ private fun RulesRoot(
             HorizontalDivider(color = Ab.Hairline)
             NavRow("Saved contacts", "Non-starred contacts", knownLabel) { onOpenGroup(InterceptGroup.Known) }
             HorizontalDivider(color = Ab.Hairline)
-            ToggleRow("“Screen call” pill", "Show while ringing, locked & unlocked", s.manualScreenOffer, Ab.Coral, onToggleManualPill)
+            ToggleRow("“Screen call” pill", "Show while ringing, locked & unlocked", s.manualScreenOffer, Ab.Coral, onChange = onToggleManualPill)
         }
 
         // Tier 3: Auto-Drop
         SectionLabel("Auto-Drop", dotColor = Ab.Red, modifier = Modifier.padding(top = 6.dp))
         GlassGroup {
-            ToggleRow("Decline TRAI 140- spam", "Drops immediately and logs to Blocked", s.autoDeclineTrai140, Ab.Red, onToggleDrop140)
+            ToggleRow("Decline TRAI 140- spam", "Drops immediately and logs to Blocked", s.autoDeclineTrai140, Ab.Red, onChange = onToggleDrop140)
         }
 
         // Sub-screens
@@ -612,11 +612,11 @@ private fun SystemSecuritySubscreen(
 
         SectionLabel("System", modifier = Modifier.padding(top = 6.dp))
         GlassGroup {
-            ToggleRow("Status notification", "Always show whether Triage is active", s.statusNotification, Ab.Text, onToggleStatusNotif)
+            ToggleRow("Status notification", "Always show whether Triage is active", s.statusNotification, Ab.Text, onChange = onToggleStatusNotif)
             HorizontalDivider(color = Ab.Hairline)
             NavRow("Quick Settings tile", "Add Triage on/off to pull-down shade", "Add", onClick = onAddTile)
             HorizontalDivider(color = Ab.Hairline)
-            ToggleRow("Lock debugging to trusted devices", "Auto-reject unknown USB or Wi-Fi prompts", s.lockDebugging, Ab.Text, onToggleLockDbg)
+            ToggleRow("Lock debugging to trusted devices", "Auto-reject unknown USB or Wi-Fi prompts", s.lockDebugging, Ab.Text, onChange = onToggleLockDbg)
             HorizontalDivider(color = Ab.Hairline)
             ToggleRow(
                 "Restart after reboot",
