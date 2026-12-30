@@ -60,6 +60,8 @@ class QuickReplyEngine(
     private val liveQueue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
     private var liveDrainJob: Job? = null
     @Volatile private var liveEpoch: Int = 0
+    @Volatile private var livePrevSample: Int = 0
+    val isLiveQueueDraining: Boolean get() = liveDrainJob?.isActive == true || liveQueue.isNotEmpty()
 
     fun warmUpTts() {
         val deferred: CompletableDeferred<Boolean>
@@ -161,6 +163,7 @@ class QuickReplyEngine(
         liveDrainJob?.cancel()
         liveDrainJob = null
         liveQueue.clear()
+        livePrevSample = 0
         streaming.set(false)
         pendingSynth.values.forEach { it.complete(false) }
         pendingSynth.clear()
@@ -170,31 +173,35 @@ class QuickReplyEngine(
     }
 
     /**
-     * Streams a live 24 kHz mono PCM16 chunk (e.g., from gemini-4-live) straight through
-     * the existing Catmull-Rom + biquad 48 kHz mastering pipeline into BridgeClient's uplink,
-     * with zero changes to DuplexAudioSession or the SM8550 pipe.
+     * Stateless continuous 2x linear upsampler (24 kHz -> 48 kHz) for live streaming audio.
+     * Avoids per-chunk biquad resets, RMS pumping, and fade-in/out clicks.
      */
     fun enqueueLiveAudio24k(pcm24k: ByteArray, epoch: Int = bridge.currentEpoch) {
-        if (pcm24k.isEmpty()) return
-        val mastered48k = normalizeToUplink48kMono(
-            pcmBytes = pcm24k,
-            srcRate = 24000,
-            srcCh = 1,
-            audioFormat = 1,
-            bitsPerSample = 16,
-            includeLeadPad = false,
-        )
-        if (mastered48k.isEmpty()) return
+        val frames = pcm24k.size / 2
+        if (frames <= 0) return
         if (epoch != liveEpoch) {
             liveQueue.clear()
+            livePrevSample = 0
             liveEpoch = epoch
         }
-        liveQueue.add(mastered48k)
+        val out = ByteArray(frames * 4)
+        var prev = livePrevSample
+        var oi = 0
+        for (i in 0 until frames) {
+            val s = ((pcm24k[2 * i].toInt() and 0xff) or (pcm24k[2 * i + 1].toInt() shl 8)).toShort().toInt()
+            val mid = (prev + s) / 2
+            out[oi++] = (mid and 0xff).toByte()
+            out[oi++] = ((mid ushr 8) and 0xff).toByte()
+            out[oi++] = (s and 0xff).toByte()
+            out[oi++] = ((s ushr 8) and 0xff).toByte()
+            prev = s
+        }
+        livePrevSample = prev
+        liveQueue.add(out)
         if (liveDrainJob?.isActive != true) {
             liveDrainJob = scope.launch {
                 val frame = BridgeProtocol.UPLINK_FRAME_BYTES_20MS
                 val ctx = currentCoroutineContext()
-                streaming.set(true)
                 try {
                     while (ctx.isActive) {
                         val next = liveQueue.poll() ?: break
@@ -217,7 +224,7 @@ class QuickReplyEngine(
                         }
                     }
                 } finally {
-                    streaming.set(false)
+                    livePrevSample = 0
                 }
             }
         }

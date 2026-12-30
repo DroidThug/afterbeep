@@ -1,27 +1,27 @@
 package dev.afterbeep.cloud
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import dev.afterbeep.screening.IndicTransliterator
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Phase 4 · Batch 3: Autonomous AI Receptionist client for `gemini-4-live` native audio.
  *
- * Streams 16 kHz mono caller PCM into BidiGenerateContent, emits 24 kHz model audio chunks
- * straight into QuickReplyEngine's Catmull-Rom/biquad 48 kHz mastering pipeline, and exposes
- * 3 tool calls:
- *  - ring_user_urgent(reason)
- *  - take_message()
- *  - hang_up(summary)
+ * - Immediately prompts the model to speak its opener on `setupComplete`.
+ * - Batches caller 16 kHz PCM into 100 ms (3,200 B) frames via `realtimeInput.audio`.
+ * - Retains odd-byte PCM16 sample phase across WebSocket chunks (no static bursts).
+ * - 2.5 s setupComplete watchdog triggers seamless fallback to local screening.
+ * - Exposes 3 tools: ring_user_urgent(reason), take_message(), hang_up(summary).
  */
 class GeminiLiveAgentClient(
     private val apiKey: String,
@@ -36,11 +36,10 @@ class GeminiLiveAgentClient(
     private val onHangUp: (String) -> Unit,
     private val onFallback: (String) -> Unit,
 ) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val setupTimeout = Runnable {
+        if (!ready.get() && !closed.get()) triggerFallback("setup timeout")
+    }
 
     @Volatile private var ws: WebSocket? = null
     private val ready = AtomicBoolean(false)
@@ -48,6 +47,9 @@ class GeminiLiveAgentClient(
     private val fallbackFired = AtomicBoolean(false)
     private val callerPartial = StringBuilder()
     private val assistantPartial = StringBuilder()
+    private val pcmBuf = ByteArrayOutputStream(BATCH_BYTES)
+    private val pcmLock = Any()
+    private var trailingAudioByte: Int = -1
 
     fun start() {
         val cleanKey = apiKey.trim()
@@ -55,12 +57,13 @@ class GeminiLiveAgentClient(
             triggerFallback("empty API key")
             return
         }
+        mainHandler.postDelayed(setupTimeout, SETUP_TIMEOUT_MS)
         val req = Request.Builder()
             .url(WS_ENDPOINT)
             .header("x-goog-api-key", cleanKey)
             .build()
 
-        ws = client.newWebSocket(req, object : WebSocketListener() {
+        ws = GeminiLiveSttClient.sharedClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (closed.get()) {
                     webSocket.close(1000, "closed")
@@ -77,6 +80,7 @@ class GeminiLiveAgentClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code
+                response?.close()
                 Log.w(TAG, "LiveAgent failure code=$code err=${t.javaClass.simpleName}")
                 if (!closed.get()) triggerFallback("HTTP $code ${t.javaClass.simpleName}")
             }
@@ -92,17 +96,22 @@ class GeminiLiveAgentClient(
 
     fun feedPcm(pcm16k: ByteArray) {
         if (closed.get() || !ready.get() || pcm16k.isEmpty()) return
+        val batch: ByteArray = synchronized(pcmLock) {
+            pcmBuf.write(pcm16k)
+            if (pcmBuf.size() < BATCH_BYTES) return
+            val out = pcmBuf.toByteArray()
+            pcmBuf.reset()
+            out
+        }
         val socket = ws ?: return
-        val b64 = Base64.encodeToString(pcm16k, Base64.NO_WRAP)
+        val b64 = Base64.encodeToString(batch, Base64.NO_WRAP)
         val msg = JSONObject().put(
             "realtimeInput",
             JSONObject().put(
-                "mediaChunks",
-                JSONArray().put(
-                    JSONObject()
-                        .put("mimeType", "audio/pcm;rate=16000")
-                        .put("data", b64)
-                )
+                "audio",
+                JSONObject()
+                    .put("mimeType", "audio/pcm;rate=16000")
+                    .put("data", b64)
             )
         )
         socket.send(msg.toString())
@@ -110,11 +119,38 @@ class GeminiLiveAgentClient(
 
     fun stop() {
         if (!closed.compareAndSet(false, true)) return
+        mainHandler.removeCallbacks(setupTimeout)
         ready.set(false)
-        runCatching { ws?.close(1000, "stopped") }
-        runCatching { ws?.cancel() }
+        synchronized(pcmLock) { pcmBuf.reset() }
+        trailingAudioByte = -1
+        val socket = ws
         ws = null
-        client.dispatcher.executorService.shutdown()
+        runCatching { if (socket != null && !socket.close(1000, "stopped")) socket.cancel() }
+    }
+
+    private fun sendOpeningTurn(socket: WebSocket) {
+        val turn = JSONObject().put(
+            "clientContent",
+            JSONObject()
+                .put(
+                    "turns",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put(
+                                "parts",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "text",
+                                        "The call just connected. Briefly greet the caller and ask their name and why they are calling, then wait quietly for their reply."
+                                    )
+                                )
+                            )
+                    )
+                )
+                .put("turnComplete", true)
+        )
+        runCatching { socket.send(turn.toString()) }
     }
 
     private fun buildSetupPayload(): JSONObject {
@@ -200,8 +236,14 @@ class GeminiLiveAgentClient(
         runCatching {
             val root = JSONObject(raw)
             if (root.has("setupComplete")) {
+                mainHandler.removeCallbacks(setupTimeout)
                 ready.set(true)
-                Log.i(TAG, "LiveAgent setupComplete")
+                Log.i(TAG, "LiveAgent setupComplete -> triggering opener")
+                sendOpeningTurn(socket)
+                return
+            }
+            if (root.has("error") || root.has("goAway")) {
+                triggerFallback(if (root.has("error")) "server error" else "goAway")
                 return
             }
 
@@ -212,6 +254,7 @@ class GeminiLiveAgentClient(
 
             val sc = root.optJSONObject("serverContent") ?: return
             if (sc.optBoolean("interrupted", false)) {
+                trailingAudioByte = -1
                 onBargeInInterrupt()
             }
 
@@ -230,7 +273,7 @@ class GeminiLiveAgentClient(
             }
 
             val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
-            if (parts != null) {
+            if (parts != null && !sc.optBoolean("interrupted", false)) {
                 for (i in 0 until parts.length()) {
                     val p = parts.optJSONObject(i) ?: continue
                     val inline = p.optJSONObject("inlineData")
@@ -238,8 +281,9 @@ class GeminiLiveAgentClient(
                         val mime = inline.optString("mimeType")
                         val dataB64 = inline.optString("data")
                         if (mime.startsWith("audio/pcm") && dataB64.isNotEmpty()) {
-                            val pcm = Base64.decode(dataB64, Base64.NO_WRAP)
-                            if (pcm.isNotEmpty()) onAudioChunk24k(pcm)
+                            val decoded = Base64.decode(dataB64, Base64.NO_WRAP)
+                            val aligned = alignPcm16(decoded)
+                            if (aligned.isNotEmpty()) onAudioChunk24k(aligned)
                         }
                     }
                 }
@@ -257,6 +301,22 @@ class GeminiLiveAgentClient(
         }.onFailure {
             Log.w(TAG, "LiveAgent parse error: ${it.message}")
         }
+    }
+
+    /** Retains PCM16LE sample alignment if a WebSocket chunk ends on an odd byte. */
+    private fun alignPcm16(packet: ByteArray): ByteArray {
+        if (packet.isEmpty()) return packet
+        if (trailingAudioByte < 0 && (packet.size and 1) == 0) return packet
+        val prefix = if (trailingAudioByte < 0) 0 else 1
+        val avail = prefix + packet.size
+        val outLen = avail and 1.inv()
+        val out = ByteArray(outLen)
+        var dst = 0
+        if (prefix == 1) out[dst++] = trailingAudioByte.toByte()
+        val copyLen = outLen - dst
+        System.arraycopy(packet, 0, out, dst, copyLen)
+        trailingAudioByte = if (copyLen < packet.size) packet[copyLen].toInt() and 0xff else -1
+        return out
     }
 
     private fun handleToolCalls(socket: WebSocket, calls: JSONArray) {
@@ -309,5 +369,7 @@ class GeminiLiveAgentClient(
         private const val MODEL = "models/gemini-4-live"
         private const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16
+        private const val SETUP_TIMEOUT_MS = 2500L
     }
 }

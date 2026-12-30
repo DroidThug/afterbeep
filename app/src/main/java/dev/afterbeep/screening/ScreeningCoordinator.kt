@@ -95,6 +95,8 @@ class ScreeningCoordinator(private val app: TriageApp) {
     @Volatile private var liveSttClient: GeminiLiveSttClient? = null
     @Volatile private var liveAgentClient: GeminiLiveAgentClient? = null
     @Volatile private var agentSummaryOverride: String? = null
+    private var agentCapJob: Job? = null
+    private val urgentRingFired = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val _state = MutableStateFlow(ScreeningUiState())
     val state: StateFlow<ScreeningUiState> = _state.asStateFlow()
@@ -162,18 +164,14 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 val gateOpen = !isEchoGateClosed()
                 // Always clock StereoWaveRecorder continuously; only latch caller speech when echo gate is open
                 recorderRef.get()?.onDownlink16k(pcm, detectSpeech = gateOpen)
-                // Gate echo/sidetone until both PCM streaming finishes AND OP_UPLINK_DRAINED confirms HAL drain
-                if (gateOpen) {
-                    val agent = liveAgentClient
+                // Always feed liveAgentClient even while AI speaks so Gemini Live native barge-in works
+                val agent = liveAgentClient
+                if (agent != null) {
+                    agent.feedPcm(pcm)
+                } else if (gateOpen) {
                     val cloudStt = liveSttClient
-                    when {
-                        agent != null -> agent.feedPcm(pcm)
-                        cloudStt != null -> cloudStt.feedPcm(pcm)
-                        else -> transcriber?.feedPcm(pcm)
-                    }
-                    if (agent == null) {
-                        handleSilenceAction(silenceMonitor.onDownlinkPcm(pcm, _state.value.liveVoicemailMode))
-                    }
+                    if (cloudStt != null) cloudStt.feedPcm(pcm) else transcriber?.feedPcm(pcm)
+                    handleSilenceAction(silenceMonitor.onDownlinkPcm(pcm, _state.value.liveVoicemailMode))
                 }
             }
         }
@@ -247,6 +245,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
         silenceMonitor.reset()
         stopCloudSockets()
         agentSummaryOverride = null
+        urgentRingFired.set(false)
         val isKnown = cur.callerName != null
         val allowCloud = settings.cloudIntelligenceEnabled &&
             cloudKeyStore.hasKey() &&
@@ -301,20 +300,32 @@ class ScreeningCoordinator(private val app: TriageApp) {
                         _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
                     },
                     onRingUrgent = { reason ->
-                        android.util.Log.i("Triage", "LiveAgent tool: ring_user_urgent ($reason)")
-                        startSyntheticRing()
+                        if (urgentRingFired.compareAndSet(false, true)) {
+                            android.util.Log.i("Triage", "LiveAgent tool: ring_user_urgent ($reason)")
+                            startSyntheticRing()
+                        } else {
+                            android.util.Log.i("Triage", "LiveAgent tool: ring_user_urgent ignored (already rang once)")
+                        }
                     },
                     onTakeMessage = {
                         android.util.Log.i("Triage", "LiveAgent tool: take_message")
                         _state.update { it.copy(liveVoicemailMode = true) }
                     },
                     onHangUp = { summary ->
-                        android.util.Log.i("Triage", "LiveAgent tool: hang_up")
+                        android.util.Log.i("Triage", "LiveAgent tool: hang_up (waiting for goodbye drain)")
                         if (summary.isNotBlank()) agentSummaryOverride = summary
-                        hangup()
+                        scope.launch(Dispatchers.IO) {
+                            val deadline = System.currentTimeMillis() + 1_500L
+                            while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
+                                delay(80)
+                            }
+                            if (_state.value.active) hangup()
+                        }
                     },
                     onFallback = { reason ->
                         android.util.Log.w("Triage", "LiveAgent fallback to local screening: $reason")
+                        agentCapJob?.cancel()
+                        agentCapJob = null
                         liveAgentClient = null
                         if (_state.value.active) {
                             _state.update { it.copy(autonomousActive = false) }
@@ -324,6 +335,15 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 )
                 liveAgentClient = agent
                 agent.start()
+                // Hard 75 s autonomous session cap to prevent robocall quota drain
+                agentCapJob = scope.launch {
+                    delay(75_000L)
+                    if (liveAgentClient != null && _state.value.active) {
+                        android.util.Log.i("Triage", "LiveAgent 75s session cap reached -> switching to passive voicemail")
+                        stopCloudSockets()
+                        _state.update { it.copy(autonomousActive = false, liveVoicemailMode = true, phase = ScreeningPhase.LISTENING) }
+                    }
+                }
                 return
             }
         }
@@ -533,6 +553,13 @@ class ScreeningCoordinator(private val app: TriageApp) {
         if (chip.spokenText == lastChipSpoken && now - lastChipAtMs < 1200L) return
         lastChipSpoken = chip.spokenText
         lastChipAtMs = now
+        if (liveAgentClient != null) {
+            liveAgentClient?.stop()
+            liveAgentClient = null
+            agentCapJob?.cancel()
+            agentCapJob = null
+            _state.update { it.copy(autonomousActive = false) }
+        }
         stopSyntheticRing()
         clearDrainWait()
         silenceMonitor.onUserReplied()
@@ -566,6 +593,13 @@ class ScreeningCoordinator(private val app: TriageApp) {
     fun speakCustomText(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        if (liveAgentClient != null) {
+            liveAgentClient?.stop()
+            liveAgentClient = null
+            agentCapJob?.cancel()
+            agentCapJob = null
+            _state.update { it.copy(autonomousActive = false) }
+        }
         stopSyntheticRing()
         clearDrainWait()
         silenceMonitor.onUserReplied()
@@ -690,6 +724,8 @@ class ScreeningCoordinator(private val app: TriageApp) {
     )
 
     private fun stopCloudSockets() {
+        agentCapJob?.cancel()
+        agentCapJob = null
         liveAgentClient?.stop()
         liveAgentClient = null
         liveSttClient?.stop()

@@ -1,5 +1,7 @@
 package dev.afterbeep.cloud
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import dev.afterbeep.screening.IndicTransliterator
@@ -10,16 +12,16 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Phase 4 · Part B: Streaming WebSocket STT client for `gemini-transcribe-live-1`.
  *
- * Streams 16 kHz mono PCM16 frames from BridgeClient.downlinkPcm over OkHttp WebSocket,
- * reuses [IndicTransliterator] for romanized-only Indic captions, and triggers [onFallback]
- * once on any connect/quota/close error so ScreeningCoordinator seamlessly drops back to
- * local LiveTranscriber.
+ * - Batches caller 16 kHz PCM into 100 ms (3,200 B) frames (5x less WS overhead).
+ * - 2.5 s setupComplete watchdog triggers seamless fallback to local LiveTranscriber.
+ * - Reuses [IndicTransliterator] for romanized-only Indic captions.
  */
 class GeminiLiveSttClient(
     private val apiKey: String,
@@ -29,11 +31,10 @@ class GeminiLiveSttClient(
     private val onFirstSpeech: () -> Unit,
     private val onFallback: (String) -> Unit,
 ) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val setupTimeout = Runnable {
+        if (!ready.get() && !closed.get()) triggerFallback("setup timeout")
+    }
 
     @Volatile private var ws: WebSocket? = null
     private val ready = AtomicBoolean(false)
@@ -41,6 +42,8 @@ class GeminiLiveSttClient(
     private val fallbackFired = AtomicBoolean(false)
     private val speechSeen = AtomicBoolean(false)
     private val pendingTranscript = StringBuilder()
+    private val pcmBuf = ByteArrayOutputStream(BATCH_BYTES)
+    private val pcmLock = Any()
 
     fun start() {
         val cleanKey = apiKey.trim()
@@ -48,12 +51,13 @@ class GeminiLiveSttClient(
             triggerFallback("empty API key")
             return
         }
+        mainHandler.postDelayed(setupTimeout, SETUP_TIMEOUT_MS)
         val req = Request.Builder()
             .url(WS_ENDPOINT)
             .header("x-goog-api-key", cleanKey)
             .build()
 
-        ws = client.newWebSocket(req, object : WebSocketListener() {
+        ws = sharedClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (closed.get()) {
                     webSocket.close(1000, "closed")
@@ -80,6 +84,7 @@ class GeminiLiveSttClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code
+                response?.close()
                 Log.w(TAG, "LiveSTT failure code=$code err=${t.javaClass.simpleName}")
                 if (!closed.get()) triggerFallback("HTTP $code ${t.javaClass.simpleName}")
             }
@@ -95,17 +100,22 @@ class GeminiLiveSttClient(
 
     fun feedPcm(pcm16k: ByteArray) {
         if (closed.get() || !ready.get() || pcm16k.isEmpty()) return
+        val batch: ByteArray = synchronized(pcmLock) {
+            pcmBuf.write(pcm16k)
+            if (pcmBuf.size() < BATCH_BYTES) return
+            val out = pcmBuf.toByteArray()
+            pcmBuf.reset()
+            out
+        }
         val socket = ws ?: return
-        val b64 = Base64.encodeToString(pcm16k, Base64.NO_WRAP)
+        val b64 = Base64.encodeToString(batch, Base64.NO_WRAP)
         val msg = JSONObject().put(
             "realtimeInput",
             JSONObject().put(
-                "mediaChunks",
-                JSONArray().put(
-                    JSONObject()
-                        .put("mimeType", "audio/pcm;rate=16000")
-                        .put("data", b64)
-                )
+                "audio",
+                JSONObject()
+                    .put("mimeType", "audio/pcm;rate=16000")
+                    .put("data", b64)
             )
         )
         socket.send(msg.toString())
@@ -113,19 +123,25 @@ class GeminiLiveSttClient(
 
     fun stop() {
         if (!closed.compareAndSet(false, true)) return
+        mainHandler.removeCallbacks(setupTimeout)
         ready.set(false)
-        runCatching { ws?.close(1000, "call ended") }
-        runCatching { ws?.cancel() }
+        synchronized(pcmLock) { pcmBuf.reset() }
+        val socket = ws
         ws = null
-        client.dispatcher.executorService.shutdown()
+        runCatching { if (socket != null && !socket.close(1000, "call ended")) socket.cancel() }
     }
 
     private fun handleServerMessage(raw: String) {
         runCatching {
             val root = JSONObject(raw)
             if (root.has("setupComplete")) {
+                mainHandler.removeCallbacks(setupTimeout)
                 ready.set(true)
                 Log.i(TAG, "LiveSTT setupComplete")
+                return
+            }
+            if (root.has("error") || root.has("goAway")) {
+                triggerFallback(if (root.has("error")) "server error" else "goAway")
                 return
             }
             val sc = root.optJSONObject("serverContent") ?: return
@@ -171,5 +187,15 @@ class GeminiLiveSttClient(
         private const val MODEL = "models/gemini-transcribe-live-1"
         private const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16
+        private const val SETUP_TIMEOUT_MS = 2500L
+
+        internal val sharedClient: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
     }
 }
