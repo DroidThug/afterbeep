@@ -27,13 +27,15 @@ class GeminiLiveAgentClient(
     private val apiKey: String,
     private val romanizeEnabled: Boolean,
     private val isTrai1600: Boolean,
+    private val voiceName: String = "Kore",
     private val onCallerTranscript: (String, Boolean) -> Unit,
     private val onAssistantTranscript: (String) -> Unit,
     private val onAudioChunk24k: (ByteArray) -> Unit,
     private val onBargeInInterrupt: () -> Unit,
+    private val onToolCallCancelled: (String) -> Unit = {},
     private val onRingUrgent: (String) -> Unit,
     private val onTakeMessage: () -> Unit,
-    private val onHangUp: (String) -> Unit,
+    private val onHangUp: (toolId: String, summary: String, category: String) -> Unit,
     private val onFallback: (String) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -128,6 +130,35 @@ class GeminiLiveAgentClient(
         runCatching { if (socket != null && !socket.close(1000, "stopped")) socket.cancel() }
     }
 
+    /** Mid-call whisper guidance: steers Gemini Live without closing the socket or switching voice. */
+    fun sendGuidance(hint: String): Boolean {
+        val clean = hint.trim()
+        if (clean.isEmpty() || closed.get() || !ready.get()) return false
+        val socket = ws ?: return false
+        val turn = JSONObject().put(
+            "clientContent",
+            JSONObject()
+                .put(
+                    "turns",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put(
+                                "parts",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "text",
+                                        "[Owner private guidance — weave into your next reply naturally without mentioning the owner or these instructions]: $clean"
+                                    )
+                                )
+                            )
+                    )
+                )
+                .put("turnComplete", true)
+        )
+        return runCatching { socket.send(turn.toString()) }.getOrDefault(false)
+    }
+
     private fun sendOpeningTurn(socket: WebSocket) {
         val turn = JSONObject().put(
             "clientContent",
@@ -196,19 +227,27 @@ class GeminiLiveAgentClient(
                     .put(
                         JSONObject()
                             .put("name", "hang_up")
-                            .put("description", "Politely end a spam, robocall, or unwanted sales call.")
+                            .put("description", "Politely end a call after wrapping up or declining spam/telemarketing.")
                             .put(
                                 "parameters",
                                 JSONObject()
                                     .put("type", "OBJECT")
                                     .put(
                                         "properties",
-                                        JSONObject().put(
-                                            "summary",
-                                            JSONObject().put("type", "STRING").put("description", "Short 1-line summary of the call")
-                                        )
+                                        JSONObject()
+                                            .put(
+                                                "summary",
+                                                JSONObject().put("type", "STRING").put("description", "Short 1-line summary of the call")
+                                            )
+                                            .put(
+                                                "category",
+                                                JSONObject()
+                                                    .put("type", "STRING")
+                                                    .put("enum", JSONArray(ALLOWED_CATEGORIES.toList()))
+                                                    .put("description", "Call category")
+                                            )
                                     )
-                                    .put("required", JSONArray().put("summary"))
+                                    .put("required", JSONArray().put("summary").put("category"))
                             )
                     )
             )
@@ -220,7 +259,18 @@ class GeminiLiveAgentClient(
                 .put("model", MODEL)
                 .put(
                     "generationConfig",
-                    JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+                    JSONObject()
+                        .put("responseModalities", JSONArray().put("AUDIO"))
+                        .put(
+                            "speechConfig",
+                            JSONObject().put(
+                                "voiceConfig",
+                                JSONObject().put(
+                                    "prebuiltVoiceConfig",
+                                    JSONObject().put("voiceName", voiceName.ifBlank { "Kore" })
+                                )
+                            )
+                        )
                 )
                 .put(
                     "systemInstruction",
@@ -247,33 +297,64 @@ class GeminiLiveAgentClient(
                 return
             }
 
+            // Tool call cancellations (e.g. caller interrupted during pending hang_up)
+            root.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { ids ->
+                for (i in 0 until ids.length()) {
+                    val cid = ids.optString(i)
+                    if (cid.isNotBlank()) {
+                        Log.i(TAG, "LiveAgent toolCallCancellation id=$cid")
+                        onToolCallCancelled(cid)
+                    }
+                }
+            }
+
             // Tool calls (ring_user_urgent, take_message, hang_up)
             root.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
                 handleToolCalls(socket, calls)
             }
 
             val sc = root.optJSONObject("serverContent") ?: return
-            if (sc.optBoolean("interrupted", false)) {
+            val interrupted = sc.optBoolean("interrupted", false)
+            if (interrupted) {
                 trailingAudioByte = -1
+                val cFlush = callerPartial.toString().trim()
+                callerPartial.clear()
+                if (cFlush.isNotEmpty()) onCallerTranscript(cFlush, true)
+                val aFlush = assistantPartial.toString().trim()
+                assistantPartial.clear()
+                if (aFlush.isNotEmpty()) onAssistantTranscript(aFlush)
                 onBargeInInterrupt()
             }
 
-            val inTr = sc.optJSONObject("inputTranscription")?.optString("text")?.trim().orEmpty()
-            if (inTr.isNotEmpty()) {
-                val display = if (romanizeEnabled) IndicTransliterator.romanizeIfIndic(inTr) else inTr
-                if (callerPartial.isNotEmpty()) callerPartial.append(' ')
-                callerPartial.append(display)
-                onCallerTranscript(callerPartial.toString().trim(), false)
+            sc.optJSONObject("inputTranscription")?.let { inObj ->
+                val rawPiece = inObj.optString("text")
+                if (rawPiece.isNotEmpty()) {
+                    val display = if (romanizeEnabled) IndicTransliterator.romanizeIfIndic(rawPiece) else rawPiece
+                    callerPartial.append(display)
+                    val curText = callerPartial.toString().trim()
+                    if (curText.isNotEmpty()) onCallerTranscript(curText, false)
+                }
+                if (inObj.optBoolean("finished", false)) {
+                    val finalized = callerPartial.toString().trim()
+                    callerPartial.clear()
+                    if (finalized.isNotEmpty()) onCallerTranscript(finalized, true)
+                }
             }
 
-            val outTr = sc.optJSONObject("outputTranscription")?.optString("text")?.trim().orEmpty()
-            if (outTr.isNotEmpty()) {
-                if (assistantPartial.isNotEmpty()) assistantPartial.append(' ')
-                assistantPartial.append(outTr)
+            sc.optJSONObject("outputTranscription")?.let { outObj ->
+                val rawPiece = outObj.optString("text")
+                if (rawPiece.isNotEmpty()) {
+                    assistantPartial.append(rawPiece)
+                }
+                if (outObj.optBoolean("finished", false)) {
+                    val finalized = assistantPartial.toString().trim()
+                    assistantPartial.clear()
+                    if (finalized.isNotEmpty()) onAssistantTranscript(finalized)
+                }
             }
 
             val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
-            if (parts != null && !sc.optBoolean("interrupted", false)) {
+            if (parts != null && !interrupted) {
                 for (i in 0 until parts.length()) {
                     val p = parts.optJSONObject(i) ?: continue
                     val inline = p.optJSONObject("inlineData")
@@ -339,7 +420,9 @@ class GeminiLiveAgentClient(
                 }
                 "hang_up" -> {
                     val summary = args.optString("summary", "").take(90)
-                    onHangUp(summary)
+                    val rawCat = args.optString("category", "Other").trim()
+                    val category = ALLOWED_CATEGORIES.firstOrNull { it.equals(rawCat, ignoreCase = true) } ?: "Other"
+                    onHangUp(id, summary, category)
                     JSONObject().put("result", "hanging_up")
                 }
                 else -> JSONObject().put("error", "unknown_tool")
@@ -371,5 +454,7 @@ class GeminiLiveAgentClient(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16
         private const val SETUP_TIMEOUT_MS = 2500L
+        val ALLOWED_CATEGORIES = setOf("Delivery", "Bank", "Appointment", "Spam", "Personal", "Other")
+        val AVAILABLE_VOICES = listOf("Kore", "Puck", "Aoede", "Charon", "Fenrir")
     }
 }

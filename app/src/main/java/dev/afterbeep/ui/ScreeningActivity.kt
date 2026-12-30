@@ -417,7 +417,7 @@ private fun FullScreenScreeningUi(
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (customText.isEmpty()) {
                         Text(
-                            "Type to speak...",
+                            if (state.autonomousActive) "Whisper hint to AI..." else "Type to speak...",
                             fontSize = 16.sp,
                             color = Color.White.copy(alpha = 0.48f),
                         )

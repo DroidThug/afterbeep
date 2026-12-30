@@ -646,6 +646,36 @@ private fun ScreeningAudioSubscreen(
                     ) { v ->
                         onUpdate { it.copy(cloudAutonomousEnabled = v) }
                     }
+                    AnimatedVisibility(s.cloudAutonomousEnabled) {
+                        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+                            Text("AI voice", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                dev.afterbeep.cloud.GeminiLiveAgentClient.AVAILABLE_VOICES.forEach { voice ->
+                                    val sel = s.cloudLiveVoice.equals(voice, ignoreCase = true)
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (sel) Ab.Text else Ab.Glass2)
+                                            .border(1.dp, if (sel) Ab.Text else Ab.Hairline, RoundedCornerShape(50))
+                                            .clickable { onUpdate { it.copy(cloudLiveVoice = voice) } }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            voice,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (sel) Ab.Ink else Ab.Muted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     HorizontalDivider(color = Ab.Hairline)
                     Row(
                         Modifier

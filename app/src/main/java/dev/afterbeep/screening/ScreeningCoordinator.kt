@@ -95,6 +95,9 @@ class ScreeningCoordinator(private val app: TriageApp) {
     @Volatile private var liveSttClient: GeminiLiveSttClient? = null
     @Volatile private var liveAgentClient: GeminiLiveAgentClient? = null
     @Volatile private var agentSummaryOverride: String? = null
+    @Volatile private var agentCategoryOverride: String? = null
+    @Volatile private var pendingHangupJob: Job? = null
+    @Volatile private var pendingHangupToolId: String? = null
     private var agentCapJob: Job? = null
     private val urgentRingFired = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -245,6 +248,8 @@ class ScreeningCoordinator(private val app: TriageApp) {
         silenceMonitor.reset()
         stopCloudSockets()
         agentSummaryOverride = null
+        agentCategoryOverride = null
+        pendingHangupToolId = null
         urgentRingFired.set(false)
         val isKnown = cur.callerName != null
         val allowCloud = settings.cloudIntelligenceEnabled &&
@@ -268,6 +273,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
                     apiKey = apiKey,
                     romanizeEnabled = settings.romanizeLocalTranscript,
                     isTrai1600 = cur.isTrai1600,
+                    voiceName = settings.cloudLiveVoice,
                     onCallerTranscript = { text, isFinal ->
                         if (isFinal) {
                             _state.update {
@@ -295,9 +301,23 @@ class ScreeningCoordinator(private val app: TriageApp) {
                         }
                     },
                     onBargeInInterrupt = {
+                        pendingHangupJob?.cancel()
+                        pendingHangupJob = null
+                        pendingHangupToolId = null
+                        agentSummaryOverride = null
+                        agentCategoryOverride = null
                         clearDrainWait()
                         replies.cancelAndFlush()
                         _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                    },
+                    onToolCallCancelled = { id ->
+                        if (id == pendingHangupToolId) {
+                            pendingHangupJob?.cancel()
+                            pendingHangupJob = null
+                            pendingHangupToolId = null
+                            agentSummaryOverride = null
+                            agentCategoryOverride = null
+                        }
                     },
                     onRingUrgent = { reason ->
                         if (urgentRingFired.compareAndSet(false, true)) {
@@ -311,10 +331,13 @@ class ScreeningCoordinator(private val app: TriageApp) {
                         android.util.Log.i("Triage", "LiveAgent tool: take_message")
                         _state.update { it.copy(liveVoicemailMode = true) }
                     },
-                    onHangUp = { summary ->
-                        android.util.Log.i("Triage", "LiveAgent tool: hang_up (waiting for goodbye drain)")
+                    onHangUp = { toolId, summary, category ->
+                        android.util.Log.i("Triage", "LiveAgent tool: hang_up cat=$category (waiting for goodbye drain)")
                         if (summary.isNotBlank()) agentSummaryOverride = summary
-                        scope.launch(Dispatchers.IO) {
+                        agentCategoryOverride = category
+                        pendingHangupToolId = toolId
+                        pendingHangupJob?.cancel()
+                        pendingHangupJob = scope.launch(Dispatchers.IO) {
                             val deadline = System.currentTimeMillis() + 1_500L
                             while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
                                 delay(80)
@@ -593,6 +616,16 @@ class ScreeningCoordinator(private val app: TriageApp) {
     fun speakCustomText(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+        val agent = liveAgentClient
+        if (agent != null && _state.value.autonomousActive) {
+            // Whisper guidance keeps Gemini Live's native voice active without ending autonomous mode
+            if (agent.sendGuidance(clean)) {
+                _state.update {
+                    it.copy(transcript = it.transcript + TranscriptLine(fromCaller = false, text = "(Hint) $clean"))
+                }
+                return
+            }
+        }
         if (liveAgentClient != null) {
             liveAgentClient?.stop()
             liveAgentClient = null
@@ -724,6 +757,9 @@ class ScreeningCoordinator(private val app: TriageApp) {
     )
 
     private fun stopCloudSockets() {
+        pendingHangupJob?.cancel()
+        pendingHangupJob = null
+        pendingHangupToolId = null
         agentCapJob?.cancel()
         agentCapJob = null
         liveAgentClient?.stop()
@@ -773,9 +809,11 @@ class ScreeningCoordinator(private val app: TriageApp) {
                     repo.refresh()
                     val s = repo.settings.state.value
                     val agentSum = agentSummaryOverride
+                    val agentCat = agentCategoryOverride ?: "Other"
                     agentSummaryOverride = null
+                    agentCategoryOverride = null
                     if (!agentSum.isNullOrBlank()) {
-                        repo.patchSummary(rec.id, agentSum.take(90), "Spam")
+                        repo.patchSummary(rec.id, agentSum.take(90), agentCat)
                     } else if (
                         s.cloudIntelligenceEnabled &&
                         s.cloudInboxSummary &&
