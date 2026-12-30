@@ -54,7 +54,7 @@ import dev.afterbeep.ui.screens.InboxScreen
 import dev.afterbeep.ui.screens.SettingsScreen
 import dev.afterbeep.ui.screens.SetupScreen
 import dev.afterbeep.ui.theme.Ab
-import dev.afterbeep.ui.theme.AfterbeepTheme
+import dev.afterbeep.ui.theme.TriageTheme
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
         openId.value = intent.getStringExtra(EXTRA_OPEN_ID)
         handleStart(intent)
         dev.afterbeep.engine.StatusService.start(this)
-        setContent { AfterbeepTheme { Root(vm, openId.value) { openId.value = null } } }
+        setContent { TriageTheme { Root(vm, openId.value) { openId.value = null } } }
     }
 
     override fun onResume() {

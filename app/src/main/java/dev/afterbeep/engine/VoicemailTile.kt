@@ -7,7 +7,7 @@ import android.content.Intent
 import android.graphics.drawable.Icon
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.R
 import dev.afterbeep.ui.MainActivity
 
@@ -24,7 +24,7 @@ class VoicemailTile : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val app = AfterbeepApp.instance
+        val app = TriageApp.instance
         val intent = Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .apply { if (!app.engine.status.value.running) putExtra(MainActivity.EXTRA_START, true) }
@@ -33,7 +33,7 @@ class VoicemailTile : TileService() {
 
     private fun render() {
         val tile = qsTile ?: return
-        val app = AfterbeepApp.instance
+        val app = TriageApp.instance
         val st = app.engine.status.value
         val s = app.repository.settings.state.value
         val on = st.running && s.enabled

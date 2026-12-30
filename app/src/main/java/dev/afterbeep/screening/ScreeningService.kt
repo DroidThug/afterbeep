@@ -10,7 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.R
 import dev.afterbeep.ui.ScreeningActivity
 import dev.afterbeep.ui.ScreeningOverlay
@@ -32,7 +32,7 @@ class ScreeningService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val coord = AfterbeepApp.instance.screening
+        val coord = TriageApp.instance.screening
         val ov = ScreeningOverlay(this, coord)
         overlay = ov
         overlayScope.launch {
@@ -50,7 +50,7 @@ class ScreeningService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val coord = AfterbeepApp.instance.screening
+        val coord = TriageApp.instance.screening
         when (intent?.action) {
             ACTION_START_SCREENING -> {
                 coord.acceptManualScreening()
@@ -103,7 +103,7 @@ class ScreeningService : Service() {
         }
 
         fun updateNotification(ctx: Context) {
-            val state = AfterbeepApp.instance.screening.state.value
+            val state = TriageApp.instance.screening.state.value
             if (!state.active) return
             ctx.getSystemService(NotificationManager::class.java)
                 .notify(NOTIF_ID, buildNotification(ctx, state))
@@ -124,11 +124,11 @@ class ScreeningService : Service() {
                     append(s.displayName)
                     if (s.isTrai1600) append(" (Bank/Service)")
                 }
-                return NotificationCompat.Builder(ctx, AfterbeepApp.CH_SCREENING)
+                return NotificationCompat.Builder(ctx, TriageApp.CH_SCREENING)
                     .setSmallIcon(R.drawable.ic_stat_beep)
                     .setColor(0xFFFF8A4C.toInt())
                     .setContentTitle(title)
-                    .setContentText("Tap Screen call to let Afterbeep ask who's calling")
+                    .setContentText("Tap Screen call to let Triage ask who's calling")
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setOngoing(true)
@@ -162,7 +162,7 @@ class ScreeningService : Service() {
                 if (s.isTrai1600) append(" (Bank/Service)")
             }
 
-            return NotificationCompat.Builder(ctx, AfterbeepApp.CH_SCREENING)
+            return NotificationCompat.Builder(ctx, TriageApp.CH_SCREENING)
                 .setSmallIcon(R.drawable.ic_stat_beep)
                 .setColor(0xFFFF8A4C.toInt())
                 .setContentTitle(title)

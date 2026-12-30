@@ -6,7 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.R
 import dev.afterbeep.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -19,7 +19,7 @@ class EngineEventsReceiver : BroadcastReceiver() {
         if (intent.action == "dev.afterbeep.ADB_BLOCKED") { notifyBlocked(context, intent.getStringExtra("fp") ?: "?"); return }
         val id = intent.getStringExtra("id") ?: return
         val pending = goAsync()
-        val app = AfterbeepApp.instance
+        val app = TriageApp.instance
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 app.repository.refresh()
@@ -31,7 +31,7 @@ class EngineEventsReceiver : BroadcastReceiver() {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
-                val n = NotificationCompat.Builder(context, AfterbeepApp.CH_MESSAGES)
+                val n = NotificationCompat.Builder(context, TriageApp.CH_MESSAGES)
                     .setSmallIcon(R.drawable.ic_stat_beep)
                     .setColor(0xFFFF8A4C.toInt())
                     .setContentTitle(vm.displayName)
@@ -62,14 +62,14 @@ class EngineEventsReceiver : BroadcastReceiver() {
     }
 
     private fun notifyBlocked(context: Context, fp: String) {
-        AfterbeepApp.instance.engine.slog("guard blocked a network debugging request $fp")
-        val n = NotificationCompat.Builder(context, AfterbeepApp.CH_MESSAGES)
+        TriageApp.instance.engine.slog("guard blocked a network debugging request $fp")
+        val n = NotificationCompat.Builder(context, TriageApp.CH_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_beep)
             .setColor(0xFFFF5470.toInt())
             .setContentTitle("Blocked a connection attempt")
-            .setContentText("Something asked for debugging access to your phone. Afterbeep rejected it.")
+            .setContentText("Something asked for debugging access to your phone. Triage rejected it.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(
-                "Something (a device on this network, or a computer on a USB cable) asked for debugging access to your phone. Afterbeep rejected it automatically — nothing was allowed. To add a computer of your own, pair it with Wireless debugging → Pair device with pairing code. Key $fp"))
+                "Something (a device on this network, or a computer on a USB cable) asked for debugging access to your phone. Triage rejected it automatically — nothing was allowed. To add a computer of your own, pair it with Wireless debugging → Pair device with pairing code. Key $fp"))
             .setCategory(NotificationCompat.CATEGORY_ERROR)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)

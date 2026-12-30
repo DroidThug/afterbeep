@@ -87,5 +87,5 @@ private val type = Typography(
 )
 
 @Composable
-fun AfterbeepTheme(content: @Composable () -> Unit) =
+fun TriageTheme(content: @Composable () -> Unit) =
     MaterialTheme(colorScheme = scheme, typography = type, content = content)

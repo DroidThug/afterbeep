@@ -13,5 +13,5 @@ dependencyResolutionManagement {
         maven("https://jitpack.io") { content { includeGroupByRegex("com\\.github\\.MuntashirAkon.*") } }
     }
 }
-rootProject.name = "Afterbeep"
+rootProject.name = "Triage"
 include(":app")

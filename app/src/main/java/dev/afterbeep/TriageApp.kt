@@ -9,7 +9,7 @@ import dev.afterbeep.engine.EngineController
 import org.conscrypt.Conscrypt
 import java.security.Security
 
-class AfterbeepApp : Application(), Configuration.Provider {
+class TriageApp : Application(), Configuration.Provider {
 
     lateinit var repository: VoicemailRepository
         private set
@@ -66,7 +66,7 @@ class AfterbeepApp : Application(), Configuration.Provider {
         const val CH_SETUP = "setup"
         const val CH_STATUS = "status_v3"
         const val CH_SCREENING = "screening"
-        lateinit var instance: AfterbeepApp
+        lateinit var instance: TriageApp
             private set
     }
 }

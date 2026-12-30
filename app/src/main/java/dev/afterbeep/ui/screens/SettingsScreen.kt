@@ -64,7 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.BuildConfig
 import dev.afterbeep.data.AppSettings
 import dev.afterbeep.ui.MainViewModel
@@ -75,7 +75,7 @@ import dev.afterbeep.ui.components.LumaStatusDot
 import dev.afterbeep.ui.components.SectionLabel
 import dev.afterbeep.ui.theme.Ab
 
-private enum class RulesPage { Root, ScreeningAudio, SystemSecurity }
+private enum class RulesPage { Root, ScreeningAudio, SystemSecurity, AboutLicense }
 private enum class InterceptGroup { Unknown, Known }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -164,7 +164,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     ctx.startActivity(
                         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                             .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-                            .putExtra(Settings.EXTRA_CHANNEL_ID, AfterbeepApp.CH_SCREENING)
+                            .putExtra(Settings.EXTRA_CHANNEL_ID, TriageApp.CH_SCREENING)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
                 },
@@ -215,7 +215,10 @@ fun SettingsScreen(vm: MainViewModel) {
                 },
                 onToggleLockDbg = { v -> vm.updateSettings { it.copy(lockDebugging = v) } },
                 onToggleAutoBoot = { v -> vm.updateSettings { it.copy(autoStart = v) } },
+                onOpenAbout = { page = RulesPage.AboutLicense },
             )
+
+            RulesPage.AboutLicense -> AboutLicenseSubscreen(onBack = { page = RulesPage.SystemSecurity })
         }
     }
 
@@ -560,6 +563,7 @@ private fun SystemSecuritySubscreen(
     onAddTile: () -> Unit,
     onToggleLockDbg: (Boolean) -> Unit,
     onToggleAutoBoot: (Boolean) -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     Column(
         Modifier
@@ -642,6 +646,77 @@ private fun SystemSecuritySubscreen(
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                 )
             }
+        }
+
+        SectionLabel("About", modifier = Modifier.padding(top = 6.dp))
+        GlassGroup {
+            NavRow(
+                "About & License",
+                "Triage v${BuildConfig.VERSION_NAME} · MIT License",
+                "MIT",
+                onClick = onOpenAbout,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutLicenseSubscreen(onBack: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SubHeader("About & License", onBack)
+
+        GlassGroup(padding = 16.dp) {
+            Text("Triage", style = MaterialTheme.typography.titleLarge, color = Ab.Text)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.labelMedium,
+                color = Ab.Muted,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "On-device call screening and voicemail. Derived from Afterbeep, licensed under the MIT License.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Ab.Muted,
+            )
+        }
+
+        SectionLabel("MIT License", modifier = Modifier.padding(top = 4.dp))
+        GlassGroup(padding = 16.dp) {
+            Text(
+                """
+                MIT License
+
+                Copyright (c) 2026 Vivek Agarwal
+
+                Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+                The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+                THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+                """.trimIndent(),
+                style = MaterialTheme.typography.bodySmall,
+                color = Ab.Muted,
+            )
+        }
+
+        SectionLabel("Open-Source Libraries", modifier = Modifier.padding(top = 4.dp))
+        GlassGroup(padding = 16.dp) {
+            Text(
+                "• libadb-android (Apache-2.0 / GPL-3.0)\n" +
+                    "• Bouncy Castle (MIT)\n" +
+                    "• Conscrypt (Apache-2.0)\n" +
+                    "• AndroidX & Jetpack Compose (Apache-2.0)",
+                style = MaterialTheme.typography.bodySmall,
+                color = Ab.Muted,
+            )
         }
     }
 }

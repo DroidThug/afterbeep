@@ -8,7 +8,7 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.data.AppSettings
 import dev.afterbeep.data.Voicemail
 import dev.afterbeep.engine.bridge.BridgeEvent
@@ -62,7 +62,7 @@ data class ScreeningUiState(
  * Coordinates live call screening between the shell BridgeClient, LiveTranscriber,
  * QuickReplyEngine, ScreeningService notification, and ScreeningActivity.
  */
-class ScreeningCoordinator(private val app: AfterbeepApp) {
+class ScreeningCoordinator(private val app: TriageApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bridge get() = app.engine.bridge
     private val repo get() = app.repository
@@ -457,14 +457,14 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 }
             }
             SilenceMonitor.Action.AUTO_HANGUP -> {
-                android.util.Log.i("Afterbeep", "SilenceMonitor: auto-hanging up after dead air")
+                android.util.Log.i("Triage", "SilenceMonitor: auto-hanging up after dead air")
                 hangup()
             }
         }
     }
 
     fun answerLive() {
-        android.util.Log.i("Afterbeep", "answerLive: requesting takeover to live call")
+        android.util.Log.i("Triage", "answerLive: requesting takeover to live call")
         val rec = beginFinalizeSession()
         bridge.takeoverLiveCall()
         _state.value = ScreeningUiState()
@@ -526,7 +526,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 }
             } else {
                 android.util.Log.i(
-                    "Afterbeep",
+                    "Triage",
                     "finalizeSession: discarded (takeover=$isTakeover durMs=${rec.durationMs} callerLine=$hasCallerLine speech=${rec.hasCallerSpeech})"
                 )
                 rec.discard()
@@ -536,7 +536,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
 
     private fun startSyntheticRing() {
         if (isManualSession) {
-            android.util.Log.i("Afterbeep", "startSyntheticRing: skipped for manual offer session")
+            android.util.Log.i("Triage", "startSyntheticRing: skipped for manual offer session")
             return
         }
         synchronized(ringLock) {
@@ -572,7 +572,7 @@ class ScreeningCoordinator(private val app: AfterbeepApp) {
                 }
                 _state.update { it.copy(syntheticRinging = true) }
             }
-            android.util.Log.i("Afterbeep", "startSyntheticRing: success=${result.isSuccess} err=${result.exceptionOrNull()?.message}")
+            android.util.Log.i("Triage", "startSyntheticRing: success=${result.isSuccess} err=${result.exceptionOrNull()?.message}")
             if (result.isFailure) {
                 bridge.setSyntheticRingMode(false)
             }

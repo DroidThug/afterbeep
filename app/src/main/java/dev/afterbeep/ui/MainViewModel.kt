@@ -5,7 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.audio.GreetingManager
 import dev.afterbeep.audio.Player
 import dev.afterbeep.audio.Wav
@@ -22,7 +22,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val app = application as AfterbeepApp
+    private val app = application as TriageApp
     val repo = app.repository
     val engine = app.engine
     val player = Player(app)

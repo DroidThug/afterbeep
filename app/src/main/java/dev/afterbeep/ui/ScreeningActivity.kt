@@ -68,13 +68,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.screening.QuickReplyChip
 import dev.afterbeep.screening.ScreeningPhase
 import dev.afterbeep.screening.ScreeningUiState
 import dev.afterbeep.ui.components.LumaVeilBackdrop
 import dev.afterbeep.ui.theme.Ab
-import dev.afterbeep.ui.theme.AfterbeepTheme
+import dev.afterbeep.ui.theme.TriageTheme
 import kotlinx.coroutines.delay
 
 /**
@@ -95,7 +95,7 @@ class ScreeningActivity : ComponentActivity() {
         setTurnScreenOn(true)
         enableEdgeToEdge()
 
-        val app = AfterbeepApp.instance
+        val app = TriageApp.instance
         val coord = app.screening
         if (app.repository.settings.state.value.flagSecureScreening) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -104,7 +104,7 @@ class ScreeningActivity : ComponentActivity() {
             coord.acceptManualScreening()
         }
         setContent {
-            AfterbeepTheme {
+            TriageTheme {
                 val ui by coord.state.collectAsStateWithLifecycle()
                 val settings by app.repository.settings.state.collectAsStateWithLifecycle()
                 LaunchedEffect(ui.active) {
@@ -130,7 +130,7 @@ class ScreeningActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(EXTRA_START_MANUAL_SCREENING, false)) {
-            AfterbeepApp.instance.screening.acceptManualScreening()
+            TriageApp.instance.screening.acceptManualScreening()
         }
     }
 
@@ -153,7 +153,7 @@ private fun FullScreenScreeningUi(
     onHangup: () -> Unit,
     onTapCanvas: () -> Unit,
 ) {
-    val coord = AfterbeepApp.instance.screening
+    val coord = TriageApp.instance.screening
     var customText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 

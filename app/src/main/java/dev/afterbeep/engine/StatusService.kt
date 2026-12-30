@@ -10,7 +10,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.R
 import dev.afterbeep.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +33,7 @@ class StatusService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val app = AfterbeepApp.instance
+        val app = TriageApp.instance
         startForeground(ID, build(View.from(app)), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         // This service keeps our process alive, so it's also where we keep watching for a chance to start.
         if (!app.engine.status.value.running && app.repository.settings.state.value.paired) app.engine.startWhenReady()
@@ -54,7 +54,7 @@ class StatusService : Service() {
     /** Everything the notification shows; equality drives updates. */
     private data class View(val on: Boolean, val title: String, val text: String, val canStart: Boolean) {
         companion object {
-            fun from(app: AfterbeepApp): View {
+            fun from(app: TriageApp): View {
                 val st = app.engine.status.value
                 val s = app.repository.settings.state.value
                 val busy = app.engine.busy.value
@@ -86,7 +86,7 @@ class StatusService : Service() {
             this, 20, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, AfterbeepApp.CH_STATUS)
+        return NotificationCompat.Builder(this, TriageApp.CH_STATUS)
             .setSmallIcon(R.drawable.ic_stat_beep)
             .setColor(if (v.on) 0xFF43E5A0.toInt() else 0xFFFF5470.toInt())
             .setContentTitle(v.title)
@@ -122,7 +122,7 @@ class StatusService : Service() {
 
         /** Safe to call often; only allowed while the app is in the foreground or from boot. */
         fun start(ctx: Context) {
-            if (!AfterbeepApp.instance.repository.settings.state.value.statusNotification) return
+            if (!TriageApp.instance.repository.settings.state.value.statusNotification) return
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, StatusService::class.java)) }
         }
 

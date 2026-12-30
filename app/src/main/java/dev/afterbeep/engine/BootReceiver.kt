@@ -12,13 +12,13 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import java.util.concurrent.TimeUnit
 
 /** After reboot / app update: restart the engine once Wi-Fi is up (Wireless debugging needs Wi-Fi). */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        AfterbeepApp.instance.engine.slog("boot/replace broadcast: ${intent.action}")
+        TriageApp.instance.engine.slog("boot/replace broadcast: ${intent.action}")
         StatusService.start(context)
         // USB-only route needs no network: try soon after boot, independent of the Wi-Fi-gated job.
         WorkManager.getInstance(context).enqueueUniqueWork(
@@ -26,9 +26,9 @@ class BootReceiver : BroadcastReceiver() {
             OneTimeWorkRequestBuilder<EngineCheckWorker>().setInitialDelay(20, TimeUnit.SECONDS).build()
         )
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            AfterbeepApp.instance.engine.notifyPaused()
+            TriageApp.instance.engine.notifyPaused()
             // Watch for Wi-Fi + the Wireless debugging switch from boot: one tap on the system tile restarts us.
-            AfterbeepApp.instance.engine.startWhenReady()
+            TriageApp.instance.engine.startWhenReady()
         }
         AutoStartWorker.schedule(context)
     }
@@ -36,7 +36,7 @@ class BootReceiver : BroadcastReceiver() {
 
 class AutoStartWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
-        val engine = AfterbeepApp.instance.engine
+        val engine = TriageApp.instance.engine
         val ok = engine.autoStartIfNeeded()
         if (!ok) engine.checkUnexpectedStop()
         return if (ok || runAttemptCount > 5) Result.success() else Result.retry()
@@ -70,7 +70,7 @@ class AutoStartWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
 
 class EngineCheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
-        val engine = AfterbeepApp.instance.engine
+        val engine = TriageApp.instance.engine
         if (!engine.status.value.running && engine.usbPortOpen()) engine.autoStartIfNeeded()
         engine.checkUnexpectedStop()
         return Result.success()

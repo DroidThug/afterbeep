@@ -12,7 +12,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
-import dev.afterbeep.AfterbeepApp
+import dev.afterbeep.TriageApp
 import dev.afterbeep.BuildConfig
 import dev.afterbeep.R
 import dev.afterbeep.adb.AdbManager
@@ -58,7 +58,7 @@ sealed interface PairingState {
  *  - connect over TLS and launch Engine via app_process (detached, survives adb disconnect)
  *  - stop via a flag file, watch status.json heartbeat
  */
-class EngineController(private val app: AfterbeepApp) {
+class EngineController(private val app: TriageApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val repo: VoicemailRepository get() = app.repository
     private val adbLock = Mutex()
@@ -115,11 +115,11 @@ class EngineController(private val app: AfterbeepApp) {
         if (!repo.settings.state.value.engineWanted || st.running || _busy.value != null) return
         if (st.heartbeatAgeMs < 15_000) return // heartbeat still recent: a hiccup, not a stop
         if (!usbDebugOn) notifyPaused(
-            "Voicemail stopped",
-            "USB debugging is off, so leaving Wi-Fi stopped Afterbeep. Turn USB debugging on, then tap to restart.",
+            "Triage stopped",
+            "USB debugging is off, so leaving Wi-Fi stopped Triage. Turn USB debugging on, then tap to restart.",
         ) else notifyPaused(
-            "Voicemail stopped",
-            "Afterbeep's engine stopped, so calls ring normally. Tap, then turn on Wireless debugging (on Wi-Fi) to resume.",
+            "Triage stopped",
+            "Triage's engine stopped, so calls ring normally. Tap, then turn on Wireless debugging (on Wi-Fi) to resume.",
         )
     }
 
@@ -251,9 +251,9 @@ class EngineController(private val app: AfterbeepApp) {
         )
         val action = NotificationCompat.Action.Builder(R.drawable.ic_stat_beep, "Enter code", reply)
             .addRemoteInput(input).build()
-        val n = NotificationCompat.Builder(app, AfterbeepApp.CH_SETUP)
+        val n = NotificationCompat.Builder(app, TriageApp.CH_SETUP)
             .setSmallIcon(R.drawable.ic_stat_beep)
-            .setContentTitle("Pair Afterbeep")
+            .setContentTitle("Pair Triage")
             .setContentText("Type the code shown in the Wireless debugging dialog")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -276,7 +276,7 @@ class EngineController(private val app: AfterbeepApp) {
                 stopDiscovery()
                 repo.settings.update { it.copy(paired = true) }
                 _pairing.value = PairingState.Paired
-                nm.notify(NOTIF_PAIR, simpleNotif("Paired ✓", "Afterbeep can now start its engine."))
+                nm.notify(NOTIF_PAIR, simpleNotif("Paired ✓", "Triage can now start its engine."))
                 startEngine()
             } else {
                 _pairing.value = PairingState.Failed("Pairing failed — check the code and try again")
@@ -350,8 +350,8 @@ class EngineController(private val app: AfterbeepApp) {
                 // linger so setsid has detached the engine before that happens.
                 shell(
                     adb,
-                    "CLASSPATH=$apk setsid nohup app_process /system/bin --nice-name=afterbeep-engine " +
-                        "dev.afterbeep.engine.Engine $dir ${BuildConfig.VERSION_CODE} $appUid >/dev/null 2>&1 </dev/null & sleep 2; pidof afterbeep-engine"
+                    "CLASSPATH=$apk setsid nohup app_process /system/bin --nice-name=triage-engine " +
+                        "dev.afterbeep.engine.Engine $dir ${BuildConfig.VERSION_CODE} $appUid >/dev/null 2>&1 </dev/null & sleep 2; pidof triage-engine"
                 )
                 if (!hasSecureSettings) {
                     // One-time: lets us flip Wireless debugging on at boot to restart the engine automatically.
@@ -536,8 +536,8 @@ class EngineController(private val app: AfterbeepApp) {
     fun diagnose(): String? = when {
         !repo.settings.state.value.paired -> "Not paired yet. Tap “Pair with Wireless debugging” below first."
         usbPortOpen() -> null // USB-only route available: no Wi-Fi needed
-        !onWifi -> "Connect to Wi-Fi first. Wireless debugging only works on Wi-Fi (any network is fine). Afterbeep starts by itself once it's on."
-        !wifiDebugOn -> "Turn on Wireless debugging. Afterbeep starts by itself the moment it's on."
+        !onWifi -> "Connect to Wi-Fi first. Wireless debugging only works on Wi-Fi (any network is fine). Triage starts by itself once it's on."
+        !wifiDebugOn -> "Turn on Wireless debugging. Triage starts by itself the moment it's on."
         else -> null
     }
 
@@ -629,13 +629,13 @@ class EngineController(private val app: AfterbeepApp) {
     private fun notifyStarted() {
         val nm = app.getSystemService(NotificationManager::class.java)
         nm.cancel(NOTIF_PAUSED)
-        nm.notify(NOTIF_PAIR, simpleNotif("Afterbeep is answering calls", "You can turn Wireless debugging off now."))
+        nm.notify(NOTIF_PAIR, simpleNotif("Triage is answering calls", "You can turn Wireless debugging off now."))
     }
 
     /** After a reboot the engine is gone; tell the user voicemail is paused and make restarting one tap. */
     fun notifyPaused(
-        title: String = "Voicemail is paused",
-        text: String = "Your phone restarted, so calls ring normally for now. On any Wi-Fi, tap the Wireless debugging tile in your pull-down (or tap here) — Afterbeep resumes by itself, then you can switch it off.",
+        title: String = "Triage is paused",
+        text: String = "Your phone restarted, so calls ring normally for now. On any Wi-Fi, tap the Wireless debugging tile in your pull-down (or tap here) — Triage resumes by itself, then you can switch it off.",
     ) {
         if (!repo.settings.state.value.paired || readStatus().running) return
         val open = PendingIntent.getActivity(
@@ -643,7 +643,7 @@ class EngineController(private val app: AfterbeepApp) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val n = NotificationCompat.Builder(app, AfterbeepApp.CH_SETUP)
+        val n = NotificationCompat.Builder(app, TriageApp.CH_SETUP)
             .setSmallIcon(R.drawable.ic_stat_beep)
             .setColor(0xFFFF8A4C.toInt())
             .setContentTitle(title)
@@ -672,7 +672,7 @@ class EngineController(private val app: AfterbeepApp) {
     }
 
     private fun simpleNotif(title: String, text: String) =
-        NotificationCompat.Builder(app, AfterbeepApp.CH_SETUP)
+        NotificationCompat.Builder(app, TriageApp.CH_SETUP)
             .setSmallIcon(R.drawable.ic_stat_beep)
             .setContentTitle(title).setContentText(text)
             .setAutoCancel(true)
@@ -680,7 +680,7 @@ class EngineController(private val app: AfterbeepApp) {
             .build()
 
     companion object {
-        const val TAG = "Afterbeep"
+        const val TAG = "Triage"
         const val NOTIF_PAIR = 10
         const val NOTIF_PAUSED = 11
         const val LEGACY_PORT = 5555
