@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.svg" width="112" alt="Triage logo"/>
+</p>
+
 <h1 align="center">Triage</h1>
 
 <p align="center">

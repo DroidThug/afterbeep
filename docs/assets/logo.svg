@@ -1,15 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="256" height="256" rx="56" fill="#0B0C0E"/>
+
+  <!-- Subtle internal light beam -->
+  <path d="M99 131L157 121L163 139L99 131Z" fill="url(#beamInside)" opacity="0.24"/>
+
+  <!-- Incoming white call line -->
+  <line x1="28" y1="146" x2="99" y2="131" stroke="#F4F6F9" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Outgoing 3 triage rays (Mint: Cleared, Amber: 1600-/Note, Coral: Screen/Spam) -->
+  <line x1="158" y1="122" x2="226" y2="114" stroke="#43E5A0" stroke-width="4.5" stroke-linecap="round"/>
+  <line x1="161" y1="130" x2="228" y2="138" stroke="#F5B041" stroke-width="4.5" stroke-linecap="round"/>
+  <line x1="164" y1="138" x2="222" y2="162" stroke="#FF6B4A" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Crisp glass prism triangle -->
+  <path d="M122.4 76.2C124.8 71.9 131.2 71.9 133.6 76.2L179.4 159.4C181.7 163.6 178.7 168.8 173.8 168.8H82.2C77.3 168.8 74.3 163.6 76.6 159.4L122.4 76.2Z"
+        fill="#111317" fill-opacity="0.72"
+        stroke="#F4F6F9" stroke-width="6" stroke-linejoin="round"/>
+
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FFB547"/><stop offset="0.55" stop-color="#FF8A4C"/><stop offset="1" stop-color="#FF6B5B"/>
+    <linearGradient id="beamInside" x1="99" y1="131" x2="163" y2="130" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.15"/>
     </linearGradient>
   </defs>
-  <rect width="128" height="128" rx="30" fill="url(#g)"/>
-  <g fill="#0B0C10">
-    <rect x="26" y="52" width="9" height="24" rx="4.5"/>
-    <rect x="41" y="38" width="9" height="52" rx="4.5"/>
-    <rect x="56" y="30" width="9" height="68" rx="4.5"/>
-    <rect x="71" y="44" width="9" height="40" rx="4.5"/>
-  </g>
-  <circle cx="96" cy="64" r="9" fill="#FFFFFF"/>
 </svg>
