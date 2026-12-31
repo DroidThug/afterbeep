@@ -150,14 +150,16 @@ class ScreeningService : Service() {
 
             val latestLine = s.partialText.ifBlank {
                 s.transcript.lastOrNull { it.fromCaller }?.text
-                    ?: when (s.phase) {
-                        ScreeningPhase.GREETING -> "Playing screening opener…"
-                        ScreeningPhase.SPEAKING -> "Speaking reply…"
+                    ?: when {
+                        s.phase == ScreeningPhase.GREETING && s.liveVoicemailMode -> "Playing voicemail greeting…"
+                        s.phase == ScreeningPhase.GREETING -> "Playing screening opener…"
+                        s.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
+                        s.liveVoicemailMode -> "Voicemail active — recording…"
                         else -> "Screening call silently…"
                     }
             }
             val title = buildString {
-                append("Screening · ")
+                append(if (s.liveVoicemailMode) "Voicemail · " else "Screening · ")
                 append(s.displayName)
                 if (s.isTrai1600) append(" (Bank/Service)")
             }

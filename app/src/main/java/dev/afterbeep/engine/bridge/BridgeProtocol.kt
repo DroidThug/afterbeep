@@ -32,6 +32,7 @@ object BridgeProtocol {
 
     const val RING_MODE_AUTO = 0
     const val RING_MODE_MANUAL_OFFER = 1
+    const val RING_MODE_VOICEMAIL = 2
 
     // App -> Daemon
     const val OP_CMD_ANSWER: Byte = 0x10        // payload[0]: 1 = silenceLocal, 0 = audible

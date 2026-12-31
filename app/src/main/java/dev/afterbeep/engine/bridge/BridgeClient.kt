@@ -26,7 +26,11 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface BridgeEvent {
-    data class CallRinging(val number: String, val manualOffer: Boolean = false) : BridgeEvent
+    data class CallRinging(
+        val number: String,
+        val manualOffer: Boolean = false,
+        val voicemailMode: Boolean = false,
+    ) : BridgeEvent
     data object CallAnswered : BridgeEvent
     data class DownlinkPcm(val pcm: ByteArray) : BridgeEvent
     data class CallEnded(val reason: String) : BridgeEvent
@@ -113,6 +117,7 @@ class BridgeClient(private val dataDir: File) {
                                     BridgeEvent.CallRinging(
                                         number = String(frame.payload, Charsets.UTF_8),
                                         manualOffer = frame.epoch == BridgeProtocol.RING_MODE_MANUAL_OFFER,
+                                        voicemailMode = frame.epoch == BridgeProtocol.RING_MODE_VOICEMAIL,
                                     )
                                 )
                             BridgeProtocol.OP_CALL_ANSWERED ->

@@ -250,7 +250,13 @@ private fun FullScreenScreeningUi(
                     Spacer(Modifier.height(4.dp))
                     val timer = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60)
                     val subtitle = buildString {
-                        append(if (state.isTrai1600) "TRAI 1600 · " else "Live Screening · ")
+                        append(
+                            when {
+                                state.liveVoicemailMode -> "Voicemail active · "
+                                state.isTrai1600 -> "TRAI 1600 · "
+                                else -> "Live Screening · "
+                            }
+                        )
                         append(timer)
                     }
                     Text(
@@ -354,10 +360,11 @@ private fun FullScreenScreeningUi(
                             )
                             Text(
                                 text = when {
-                                    state.phase == ScreeningPhase.GREETING -> "Playing greeting…"
+                                    state.phase == ScreeningPhase.GREETING -> if (state.liveVoicemailMode) "Playing voicemail greeting…" else "Playing greeting…"
                                     state.phase == ScreeningPhase.SPEAKING -> "Speaking reply…"
                                     state.chimeInEnabled -> "Mic live — speaking to caller"
                                     state.earPeekEnabled -> "Listening in (mic muted)"
+                                    state.liveVoicemailMode -> "Voicemail active · recording…"
                                     !hasCallerSpoken -> "Listening for caller…"
                                     else -> "Listening…"
                                 },

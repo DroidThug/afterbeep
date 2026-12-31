@@ -68,12 +68,15 @@ class BridgeServer(
      * Blocks until the call ends, is taken over live, or the client disconnects.
      * Returns true if the app handled the call; false if no client was connected.
      */
-    fun handleIncomingCall(number: String): Boolean {
+    fun handleIncomingCall(
+        number: String,
+        ringMode: Int = BridgeProtocol.RING_MODE_AUTO,
+    ): Boolean {
         val out = clientOut.get() ?: return false
         val latch = CountDownLatch(1)
         callDoneLatch.set(latch)
         try {
-            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_RINGING, BridgeProtocol.RING_MODE_AUTO, number.toByteArray(Charsets.UTF_8))
+            BridgeProtocol.writeFrame(out, BridgeProtocol.OP_CALL_RINGING, ringMode, number.toByteArray(Charsets.UTF_8))
             while (latch.count > 0) {
                 if (activeSession.get() == null && !answeringInProgress.get() && !isRinging() && !isInCall()) {
                     runCatching {

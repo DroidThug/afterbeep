@@ -155,7 +155,8 @@ class ScreeningCoordinator(private val app: TriageApp) {
         // Connect bridge only when live screening or manual screen offer is enabled (zero idle overhead otherwise)
         scope.launch {
             repo.settings.state.collect { s ->
-                val wantBridge = s.manualScreenOffer || s.liveScreenUnknown || s.liveScreenKnown || s.liveScreenContactsJson.length > 2
+                val wantBridge = s.manualScreenOffer || s.liveScreenUnknown || s.liveScreenKnown ||
+                    s.unknownVoicemail || s.knownVoicemail || s.liveScreenContactsJson.length > 2
                 if (wantBridge) bridge.start() else bridge.stop()
             }
         }
@@ -182,7 +183,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
 
     private fun handleEvent(ev: BridgeEvent) {
         when (ev) {
-            is BridgeEvent.CallRinging -> onCallRinging(ev.number, ev.manualOffer)
+            is BridgeEvent.CallRinging -> onCallRinging(ev.number, ev.manualOffer, ev.voicemailMode)
             is BridgeEvent.CallAnswered -> onCallAnswered()
             is BridgeEvent.DownlinkPcm -> {
                 val gateOpen = !isEchoGateClosed()
@@ -204,7 +205,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
         }
     }
 
-    private fun onCallRinging(number: String, manualOffer: Boolean) {
+    private fun onCallRinging(number: String, manualOffer: Boolean, voicemailMode: Boolean = false) {
         isManualSession = manualOffer
         val digits = CallRouter.normalizeIndiaDigits(number)
         val is1600 = repo.settings.state.value.tagTrai1600 && CallRouter.isTrai1600Service(digits)
@@ -216,6 +217,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
             callerName = name,
             isTrai1600 = is1600,
             phase = if (manualOffer) ScreeningPhase.RINGING_OFFER else ScreeningPhase.ANSWERING,
+            liveVoicemailMode = voicemailMode,
             chips = defaultChips,
         )
         replies.warmUpTts()
@@ -265,7 +267,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
         }
 
         // Batch 3: Opt-in Autonomous AI Receptionist (gemini-4-live native audio)
-        if (allowCloud && settings.cloudAutonomousEnabled) {
+        if (!cur.liveVoicemailMode && allowCloud && settings.cloudAutonomousEnabled) {
             val apiKey = cloudKeyStore.get()
             if (apiKey != null) {
                 _state.update { it.copy(autonomousActive = true, phase = ScreeningPhase.LISTENING) }
@@ -498,6 +500,15 @@ class ScreeningCoordinator(private val app: TriageApp) {
             groupPrompt != null -> {
                 _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, groupPrompt)) }
                 replies.speakText(groupPrompt) {
+                    markSpeechDone {
+                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+                        if (_state.value.active && !_state.value.chimeInEnabled) silenceMonitor.arm()
+                    }
+                }
+            }
+            cur.liveVoicemailMode && repo.greetingFile.exists() -> {
+                _state.update { it.copy(transcript = it.transcript + TranscriptLine(false, "(Voicemail greeting played)")) }
+                replies.playWavFile(repo.greetingFile) {
                     markSpeechDone {
                         _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
                         if (_state.value.active && !_state.value.chimeInEnabled) silenceMonitor.arm()
@@ -804,7 +815,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
             }
 
             if (shouldSave) {
-                val source = if (snap.liveVoicemailMode) Voicemail.SOURCE_LIVE_VOICEMAIL else Voicemail.SOURCE_SCREENED
+                val source = if (snap.liveVoicemailMode) Voicemail.SOURCE_VOICEMAIL else Voicemail.SOURCE_SCREENED
                 if (rec.finish(source = source, transcript = snap.transcript)) {
                     repo.refresh()
                     val s = repo.settings.state.value

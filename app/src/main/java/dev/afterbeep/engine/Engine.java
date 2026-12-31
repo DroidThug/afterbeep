@@ -229,6 +229,20 @@ public final class Engine {
                 Thread.sleep(200);
             }
         }
+        // Unified voicemail path: route unanswered / expired calls through the same duplex bridge
+        // so the user sees "Voicemail active" with live captions, stereo recording, and Answer Live takeover.
+        if (bridgeServer != null && bridgeServer.isClientConnected()) {
+            state = "voicemail";
+            try {
+                if (bridgeServer.handleIncomingCall(
+                        number == null ? "" : number,
+                        dev.afterbeep.engine.bridge.BridgeProtocol.RING_MODE_VOICEMAIL)) {
+                    return;
+                }
+            } finally {
+                state = "idle";
+            }
+        }
         takeMessage(cfg, number, route);
     }
 
