@@ -68,6 +68,7 @@ class BridgeServer(
      * Blocks until the call ends, is taken over live, or the client disconnects.
      * Returns true if the app handled the call; false if no client was connected.
      */
+    @JvmOverloads
     fun handleIncomingCall(
         number: String,
         ringMode: Int = BridgeProtocol.RING_MODE_AUTO,
