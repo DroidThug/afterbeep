@@ -57,7 +57,12 @@ import dev.afterbeep.ui.theme.Ab
 
 /** Triage Prism glyph: one incoming white call line splitting into Mint, Amber, and Coral rays. */
 @Composable
-fun TriagePrismMark(modifier: Modifier = Modifier, size: Dp = 24.dp, monochrome: Boolean = false) {
+fun TriagePrismMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+    monochrome: Boolean = false,
+    tint: Color = Ab.Text,
+) {
     Canvas(modifier.size(size)) {
         val sx = this.size.width / 256f
         val sy = this.size.height / 256f
@@ -65,7 +70,7 @@ fun TriagePrismMark(modifier: Modifier = Modifier, size: Dp = 24.dp, monochrome:
 
         // Incoming beam
         drawLine(
-            color = Ab.Text,
+            color = tint,
             start = Offset(22f * sx, 146f * sy),
             end = Offset(96f * sx, 131f * sy),
             strokeWidth = strokeW,
@@ -73,21 +78,21 @@ fun TriagePrismMark(modifier: Modifier = Modifier, size: Dp = 24.dp, monochrome:
         )
         // Outgoing 3 triage rays
         drawLine(
-            color = if (monochrome) Ab.Text.copy(0.75f) else Ab.Mint,
+            color = if (monochrome) tint.copy(0.75f) else Ab.Mint,
             start = Offset(160f * sx, 122f * sy),
             end = Offset(230f * sx, 112f * sy),
             strokeWidth = strokeW,
             cap = StrokeCap.Round,
         )
         drawLine(
-            color = if (monochrome) Ab.Text.copy(0.55f) else Ab.Amber,
+            color = if (monochrome) tint.copy(0.55f) else Ab.Amber,
             start = Offset(162f * sx, 130f * sy),
             end = Offset(232f * sx, 138f * sy),
             strokeWidth = strokeW,
             cap = StrokeCap.Round,
         )
         drawLine(
-            color = if (monochrome) Ab.Text.copy(0.40f) else Ab.Coral,
+            color = if (monochrome) tint.copy(0.40f) else Ab.Coral,
             start = Offset(164f * sx, 138f * sy),
             end = Offset(226f * sx, 164f * sy),
             strokeWidth = strokeW,
@@ -104,7 +109,7 @@ fun TriagePrismMark(modifier: Modifier = Modifier, size: Dp = 24.dp, monochrome:
             close()
         }
         drawPath(tri, color = Color(0xFF111317).copy(alpha = 0.85f))
-        drawPath(tri, color = Ab.Text, style = Stroke(width = 16f * sx, join = StrokeJoin.Round))
+        drawPath(tri, color = tint, style = Stroke(width = 16f * sx, join = StrokeJoin.Round))
     }
 }
 
@@ -300,7 +305,12 @@ fun PlayButton(playing: Boolean, size: Dp = 44.dp, onClick: () -> Unit) {
         Modifier.size(size).clip(CircleShape).background(Ab.Text).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Ab.Ink, modifier = Modifier.size(size * 0.52f))
+        Icon(
+            if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = if (playing) "Pause" else "Play",
+            tint = Ab.Ink,
+            modifier = Modifier.size(size * 0.52f),
+        )
     }
 }
 
@@ -347,16 +357,16 @@ fun BeepButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
 }
 
 @Composable
-fun GhostButton(text: String, modifier: Modifier = Modifier, color: Color = Ab.Text, onClick: () -> Unit) {
+fun GhostButton(text: String, modifier: Modifier = Modifier, color: Color = Ab.Text, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         modifier
             .clip(RoundedCornerShape(50))
             .background(Ab.Glass1)
             .border(1.dp, Ab.Hairline, RoundedCornerShape(50))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = MaterialTheme.typography.labelLarge, color = color) }
+    ) { Text(text, style = MaterialTheme.typography.labelLarge, color = if (enabled) color else Ab.Faint) }
 }
 
 /** Concentric subtle mist rings for empty states and onboarding. */

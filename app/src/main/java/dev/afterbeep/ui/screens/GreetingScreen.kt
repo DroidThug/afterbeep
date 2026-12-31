@@ -76,7 +76,7 @@ private sealed class VoiceSheet {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GreetingScreen(vm: MainViewModel) {
+fun GreetingScreen(vm: MainViewModel, onEngineClick: () -> Unit = {}) {
     val info by vm.greetingInfo.collectAsStateWithLifecycle()
     val playback by vm.player.state.collectAsStateWithLifecycle()
     val recording by vm.greeting.recording.collectAsStateWithLifecycle()
@@ -158,10 +158,15 @@ fun GreetingScreen(vm: MainViewModel) {
                 Text("Voices", style = MaterialTheme.typography.headlineMedium, color = Ab.Text)
                 Text("What callers hear, on-device", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
             }
+            val dotColor = when {
+                !status.running -> Ab.Red
+                status.state in setOf("ringing", "answering", "greeting", "recording", "screening", "voicemail") -> Ab.Amber
+                else -> Ab.Mint
+            }
             LumaStatusDot(
-                color = if (status.running) Ab.Mint else Ab.Red,
+                color = dotColor,
                 pulsing = true,
-                onClick = { },
+                onClick = onEngineClick,
             )
         }
 
@@ -204,50 +209,69 @@ fun GreetingScreen(vm: MainViewModel) {
                 }
 
                 Spacer(Modifier.height(16.dp))
-                val mine = playback.key == "greeting"
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayButton(mine && playback.playing, 44.dp) { vm.playGreeting() }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Waveform(
-                            if (info.exists) info.wave else FloatArray(28) { 0.12f },
-                            if (mine) playback.progress else 0f,
-                            height = 38.dp,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            when {
-                                isGlobalRec -> "Recording · ${formatDuration(elapsed)}"
-                                heroMode == 0 && info.exists -> "Plays after ${settings.ringSeconds}s unanswered · ${formatDuration(info.durationMs)}"
-                                heroMode == 0 -> "No voicemail greeting yet"
-                                else -> "Default screening opener"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Ab.Muted,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GhostButton(
-                        text = if (isGlobalRec) "Stop" else "Record",
-                        modifier = Modifier.weight(1f),
-                        color = if (isGlobalRec) Ab.Coral else Ab.Text,
-                    ) {
-                        when {
-                            isGlobalRec -> vm.stopRecording()
-                            recording -> Unit
-                            ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> vm.recordGreeting()
-                            else -> globalMicPerm.launch(Manifest.permission.RECORD_AUDIO)
+                if (heroMode == 0) {
+                    val mine = playback.key == "greeting"
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PlayButton(mine && playback.playing, 44.dp) { vm.playGreeting() }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Waveform(
+                                if (info.exists) info.wave else FloatArray(28) { 0.12f },
+                                if (mine) playback.progress else 0f,
+                                height = 38.dp,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                when {
+                                    isGlobalRec -> "Recording · ${formatDuration(elapsed)}"
+                                    info.generating -> "Generating voice…"
+                                    info.exists -> "Plays after ${settings.ringSeconds}s unanswered · ${formatDuration(info.durationMs)}"
+                                    else -> "No voicemail greeting yet"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Ab.Muted,
+                            )
                         }
                     }
-                    GhostButton("Script", modifier = Modifier.weight(1f)) {
-                        sheetScript = if (heroMode == 0) settings.greetingText else settings.screeningOpenerText
-                        activeSheet = if (heroMode == 0) VoiceSheet.DefaultVm else VoiceSheet.DefaultScreening
+
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GhostButton(
+                            text = if (isGlobalRec) "Stop" else "Record",
+                            modifier = Modifier.weight(1f),
+                            color = if (isGlobalRec) Ab.Coral else Ab.Text,
+                        ) {
+                            when {
+                                isGlobalRec -> vm.stopRecording()
+                                recording -> Unit
+                                ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> vm.recordGreeting()
+                                else -> globalMicPerm.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        GhostButton("Script", modifier = Modifier.weight(1f)) {
+                            sheetScript = settings.greetingText
+                            activeSheet = VoiceSheet.DefaultVm
+                        }
+                        GhostButton("Import", modifier = Modifier.weight(1f)) {
+                            globalImport.launch(arrayOf("audio/*"))
+                        }
                     }
-                    GhostButton("Import", modifier = Modifier.weight(1f)) {
-                        globalImport.launch(arrayOf("audio/*"))
+                } else {
+                    Text(
+                        "“${settings.screeningOpenerText}”",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Ab.Text.copy(alpha = 0.9f),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Spoken by on-device TTS when screening starts",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Ab.Muted,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    BeepButton("Edit opener", Modifier.fillMaxWidth()) {
+                        sheetScript = settings.screeningOpenerText
+                        activeSheet = VoiceSheet.DefaultScreening
                     }
                 }
             }
@@ -381,7 +405,12 @@ fun GreetingScreen(vm: MainViewModel) {
             containerColor = Color(0xFF13161C),
             contentColor = Ab.Text,
         ) {
-            Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 32.dp)
+            ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         when (sheet) {
@@ -527,11 +556,12 @@ fun GreetingScreen(vm: MainViewModel) {
                         }
                     }
                     is VoiceSheet.Contact -> {
+                        val validTail = sheetTail.length >= 7
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             BeepButton(
-                                if (info.generating) "…" else "Generate",
+                                if (info.generating) "Creating…" else "Generate",
                                 Modifier.weight(1f),
-                                enabled = !info.generating && sheetTail.length >= 7 && sheetScript.isNotBlank(),
+                                enabled = !info.generating && validTail && sheetScript.isNotBlank(),
                             ) {
                                 vm.generateContactClip(sheetTail, sheetName.ifBlank { sheetTail }, sheetScript)
                                 activeSheet = null
@@ -540,17 +570,18 @@ fun GreetingScreen(vm: MainViewModel) {
                                 if (isContactRec) "Stop (${formatDuration(elapsed)})" else "Record",
                                 Modifier.weight(1f),
                                 color = if (isContactRec) Ab.Coral else Ab.Text,
+                                enabled = isContactRec || (validTail && !recording),
                             ) {
                                 when {
                                     isContactRec -> vm.stopRecording()
-                                    recording || sheetTail.length < 7 -> Unit
+                                    recording || !validTail -> Unit
                                     ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
                                         vm.recordContactClip(sheetTail, sheetName.ifBlank { sheetTail }, sheetScript)
                                     else -> contactMicPerm.launch(Manifest.permission.RECORD_AUDIO)
                                 }
                             }
-                            GhostButton("Import") {
-                                if (sheetTail.length >= 7) contactImport.launch(arrayOf("audio/*"))
+                            GhostButton("Import", enabled = validTail) {
+                                if (validTail) contactImport.launch(arrayOf("audio/*"))
                             }
                         }
                     }

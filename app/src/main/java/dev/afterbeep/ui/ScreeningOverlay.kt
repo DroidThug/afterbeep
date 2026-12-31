@@ -212,7 +212,7 @@ class ScreeningOverlay(
         private val COLOR_BORDER = Color.argb(72, 255, 255, 255)
         private val COLOR_DIVIDER = Color.argb(56, 255, 255, 255)
         private val COLOR_TEXT = Color.parseColor("#F3F4F7")
-        private val COLOR_ORANGE = Color.parseColor("#FF8A4C")
+        private val COLOR_ORANGE = Color.parseColor("#FF6B4A")
         private val COLOR_MUTED = Color.parseColor("#B5BAC7")
     }
 }

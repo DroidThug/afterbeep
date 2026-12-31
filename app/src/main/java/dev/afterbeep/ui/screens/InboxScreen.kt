@@ -274,7 +274,7 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
             }
 
             if (filtered.isEmpty()) {
-                item { EmptyState(showArchived, status.running) }
+                item { EmptyState(showArchived, filter, status.running) }
             } else {
                 items(filtered, key = { it.id }) { m ->
                     LaunchedEffect(m.id) { vm.loadWave(m) }
@@ -562,12 +562,16 @@ private fun CardAction(label: String, tint: Color, modifier: Modifier, enabled: 
 }
 
 @Composable
-private fun EmptyState(archived: Boolean, running: Boolean) {
+private fun EmptyState(archived: Boolean, filter: TriageFilter, running: Boolean) {
     Column(Modifier.fillMaxWidth().padding(top = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Rings(size = 170.dp) { TriagePrismMark(size = 34.dp) }
         Spacer(Modifier.height(18.dp))
         Text(
-            if (archived) "Nothing archived" else "All clear",
+            when {
+                archived -> "Nothing archived"
+                filter != TriageFilter.All -> "No ${filter.label.lowercase()} calls"
+                else -> "All clear"
+            },
             style = MaterialTheme.typography.titleLarge,
             color = Ab.Text,
         )
@@ -575,8 +579,9 @@ private fun EmptyState(archived: Boolean, running: Boolean) {
         Text(
             when {
                 archived -> "Archived calls stay tucked away here."
+                filter != TriageFilter.All -> "Try switching back to All to see other entries."
                 running -> "Screened calls, voicemails, and blocked\nnumbers will appear here."
-                else -> "Engine is off — tap the status dot to start."
+                else -> "Engine is off — tap the red status dot above to start."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = Ab.Muted,

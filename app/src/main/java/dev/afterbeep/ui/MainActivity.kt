@@ -114,7 +114,7 @@ private fun Root(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit) {
             AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "tab") { t ->
                 when (t) {
                     Tab.Triage -> InboxScreen(vm, openId, consumedOpen) { tab = Tab.Rules }
-                    Tab.Voices -> GreetingScreen(vm)
+                    Tab.Voices -> GreetingScreen(vm) { tab = Tab.Rules }
                     Tab.Rules -> SettingsScreen(vm)
                 }
             }
@@ -162,7 +162,7 @@ private fun NavBar(current: Tab, modifier: Modifier, onSelect: (Tab) -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when (t) {
-                    Tab.Triage -> TriagePrismMark(size = 18.dp, monochrome = true)
+                    Tab.Triage -> TriagePrismMark(size = 18.dp, monochrome = true, tint = if (sel) Ab.Text else Ab.Muted)
                     Tab.Voices -> Icon(Icons.Rounded.GraphicEq, t.label, tint = if (sel) Ab.Text else Ab.Muted, modifier = Modifier.size(18.dp))
                     Tab.Rules -> Icon(Icons.Rounded.Tune, t.label, tint = if (sel) Ab.Text else Ab.Muted, modifier = Modifier.size(18.dp))
                 }

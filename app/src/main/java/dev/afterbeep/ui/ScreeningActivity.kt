@@ -426,7 +426,7 @@ private fun FullScreenScreeningUi(
                         Text(
                             if (state.autonomousActive) "Whisper hint to AI..." else "Type to speak...",
                             fontSize = 16.sp,
-                            color = Color.White.copy(alpha = 0.48f),
+                            color = Color.White.copy(alpha = 0.62f),
                         )
                     }
                     BasicTextField(
@@ -453,7 +453,7 @@ private fun FullScreenScreeningUi(
                     Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(if (customText.isNotBlank()) Color.White else Color.White.copy(alpha = 0.85f))
+                        .background(if (customText.isNotBlank()) Color.White else Color.White.copy(alpha = 0.24f))
                         .clickable(enabled = customText.isNotBlank()) {
                             onSpeak(customText)
                             customText = ""
@@ -471,7 +471,7 @@ private fun FullScreenScreeningUi(
 
             Spacer(Modifier.height(18.dp))
 
-            // Bottom 3-button call bar with clear micro-labels: Listen in | Hang up | Answer
+            // Bottom 4-button call bar with clear micro-labels: Listen in | Chime in | Hang up | Answer
             Row(
                 Modifier
                     .fillMaxWidth()

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -93,6 +94,9 @@ fun SettingsScreen(vm: MainViewModel) {
     val ctx = LocalContext.current
 
     var page by rememberSaveable { mutableStateOf(RulesPage.Root) }
+    BackHandler(enabled = page != RulesPage.Root) {
+        page = if (page == RulesPage.AboutLicense) RulesPage.SystemSecurity else RulesPage.Root
+    }
     var editingGroup by remember { mutableStateOf<InterceptGroup?>(null) }
     var advExpanded by rememberSaveable { mutableStateOf(false) }
     var pendingPermTarget by remember { mutableStateOf<String?>(null) }
@@ -616,6 +620,7 @@ private fun ScreeningAudioSubscreen(
                         "Suggest 3 replies mid-call from caller text",
                         s.cloudDynamicChips,
                         Ab.Text,
+                        enabled = hasKey,
                     ) { v ->
                         onUpdate { it.copy(cloudDynamicChips = v) }
                     }
@@ -625,6 +630,7 @@ private fun ScreeningAudioSubscreen(
                         "Add a short summary and tag in Triage",
                         s.cloudInboxSummary,
                         Ab.Text,
+                        enabled = hasKey,
                     ) { v ->
                         onUpdate { it.copy(cloudInboxSummary = v) }
                     }
@@ -634,6 +640,7 @@ private fun ScreeningAudioSubscreen(
                         "gemini-transcribe-live-1 · auto-fallback to local",
                         s.cloudLiveSttEnabled,
                         Ab.Text,
+                        enabled = hasKey,
                     ) { v ->
                         onUpdate { it.copy(cloudLiveSttEnabled = v) }
                     }
@@ -643,6 +650,7 @@ private fun ScreeningAudioSubscreen(
                         "gemini-4-live · native audio with urgent ring & spam drop",
                         s.cloudAutonomousEnabled,
                         Ab.Coral,
+                        enabled = hasKey,
                     ) { v ->
                         onUpdate { it.copy(cloudAutonomousEnabled = v) }
                     }
@@ -920,6 +928,7 @@ private fun AboutLicenseSubscreen(onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
+            .background(Ab.Ink)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
