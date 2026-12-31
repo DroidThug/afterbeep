@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -351,6 +352,7 @@ private fun RulesRoot(
             .fillMaxSize()
             .background(Ab.Ink)
             .statusBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 134.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -485,6 +487,7 @@ private fun ScreeningAudioSubscreen(
             .fillMaxSize()
             .background(Ab.Ink)
             .statusBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -864,6 +867,7 @@ private fun SystemSecuritySubscreen(
             .fillMaxSize()
             .background(Ab.Ink)
             .statusBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -961,6 +965,7 @@ private fun AboutLicenseSubscreen(onBack: () -> Unit) {
             .fillMaxSize()
             .background(Ab.Ink)
             .statusBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 134.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

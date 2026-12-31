@@ -110,6 +110,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
     @Volatile private var syntheticRingtone: Ringtone? = null
     @Volatile private var syntheticVibrator: Vibrator? = null
     @Volatile private var isManualSession = false
+    @Volatile private var startedAsVoicemail = false
     private var partialTimeoutJob: Job? = null
     @Volatile private var lastChipSpoken: String? = null
     @Volatile private var lastChipAtMs: Long = 0L
@@ -207,6 +208,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
 
     private fun onCallRinging(number: String, manualOffer: Boolean, voicemailMode: Boolean = false) {
         isManualSession = manualOffer
+        startedAsVoicemail = voicemailMode
         val digits = CallRouter.normalizeIndiaDigits(number)
         val is1600 = repo.settings.state.value.tagTrai1600 && CallRouter.isTrai1600Service(digits)
         val name = repo.lookupName(number)
@@ -378,11 +380,11 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 )
                 liveAgentClient = agent
                 agent.start()
-                // Hard 75 s autonomous session cap to prevent robocall quota drain
+                // Hard 5 min autonomous session cap to prevent stuck pocket-calls from burning quota
                 agentCapJob = scope.launch {
-                    delay(75_000L)
+                    delay(300_000L)
                     if (liveAgentClient != null && _state.value.active) {
-                        android.util.Log.i("Triage", "LiveAgent 75s session cap reached -> switching to passive voicemail")
+                        dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent 5m cap reached -> passive recording")
                         stopCloudSockets()
                         _state.update { it.copy(autonomousActive = false, liveVoicemailMode = true, phase = ScreeningPhase.LISTENING) }
                     }
@@ -833,7 +835,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
             }
 
             if (shouldSave) {
-                val source = if (snap.liveVoicemailMode) Voicemail.SOURCE_VOICEMAIL else Voicemail.SOURCE_SCREENED
+                val source = if (startedAsVoicemail) Voicemail.SOURCE_VOICEMAIL else Voicemail.SOURCE_SCREENED
                 if (rec.finish(source = source, transcript = snap.transcript)) {
                     repo.refresh()
                     val s = repo.settings.state.value
