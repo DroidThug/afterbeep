@@ -324,10 +324,14 @@ class ScreeningCoordinator(private val app: TriageApp) {
                     },
                     onRingUrgent = { reason ->
                         if (urgentRingFired.compareAndSet(false, true)) {
-                            android.util.Log.i("Triage", "LiveAgent tool: ring_user_urgent ($reason)")
-                            startSyntheticRing()
+                            dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ring_user_urgent ($reason)")
+                            _state.update {
+                                it.copy(transcript = it.transcript + TranscriptLine(false, "(Ringing you — tap Answer Live)"))
+                            }
+                            ScreeningService.updateNotification(app)
+                            startSyntheticRing(force = true)
                         } else {
-                            android.util.Log.i("Triage", "LiveAgent tool: ring_user_urgent ignored (already rang once)")
+                            dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ring_user_urgent ignored (already rang)")
                         }
                     },
                     onTakeMessage = {
@@ -873,8 +877,8 @@ class ScreeningCoordinator(private val app: TriageApp) {
         }
     }
 
-    private fun startSyntheticRing() {
-        if (isManualSession) {
+    private fun startSyntheticRing(force: Boolean = false) {
+        if (!force && isManualSession) {
             android.util.Log.i("Triage", "startSyntheticRing: skipped for manual offer session")
             return
         }
