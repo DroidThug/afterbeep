@@ -276,6 +276,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
                     romanizeEnabled = settings.romanizeLocalTranscript,
                     isTrai1600 = cur.isTrai1600,
                     voiceName = settings.cloudLiveVoice,
+                    customSystemPrompt = settings.cloudAgentPrompt,
                     onCallerTranscript = { text, isFinal ->
                         if (isFinal) {
                             _state.update {
@@ -330,8 +331,20 @@ class ScreeningCoordinator(private val app: TriageApp) {
                         }
                     },
                     onTakeMessage = {
-                        android.util.Log.i("Triage", "LiveAgent tool: take_message")
+                        android.util.Log.i("Triage", "LiveAgent tool: take_message -> draining handoff then switching to passive voicemail")
                         _state.update { it.copy(liveVoicemailMode = true) }
+                        scope.launch(Dispatchers.IO) {
+                            val deadline = System.currentTimeMillis() + 4_000L
+                            while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
+                                delay(80)
+                            }
+                            delay(300L)
+                            if (_state.value.active && _state.value.liveVoicemailMode) {
+                                stopCloudSockets()
+                                _state.update { it.copy(autonomousActive = false, phase = ScreeningPhase.LISTENING) }
+                                startLocalTranscriber(settings)
+                            }
+                        }
                     },
                     onHangUp = { toolId, summary, category ->
                         android.util.Log.i("Triage", "LiveAgent tool: hang_up cat=$category (waiting for goodbye drain)")
@@ -340,10 +353,11 @@ class ScreeningCoordinator(private val app: TriageApp) {
                         pendingHangupToolId = toolId
                         pendingHangupJob?.cancel()
                         pendingHangupJob = scope.launch(Dispatchers.IO) {
-                            val deadline = System.currentTimeMillis() + 1_500L
+                            val deadline = System.currentTimeMillis() + 4_500L
                             while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
                                 delay(80)
                             }
+                            delay(500L)
                             if (_state.value.active) hangup()
                         }
                     },

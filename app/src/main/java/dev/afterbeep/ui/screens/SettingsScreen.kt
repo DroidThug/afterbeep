@@ -719,6 +719,37 @@ private fun ScreeningAudioSubscreen(
                                     showContactsRiskSheet = true
                                 }
                             }
+                            HorizontalDivider(color = Ab.Hairline)
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Text("AI receptionist prompt", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+                                Text(
+                                    "Leave blank to use default “speaking on behalf of…” prompt.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ab.Muted,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedTextField(
+                                    value = s.cloudAgentPrompt,
+                                    onValueChange = { txt -> onUpdate { it.copy(cloudAgentPrompt = txt) } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minLines = 3,
+                                    placeholder = {
+                                        Text(
+                                            dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_SYSTEM_PROMPT,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Ab.Faint,
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Ab.HairlineHi,
+                                        unfocusedBorderColor = Ab.Hairline,
+                                        cursorColor = Ab.Text,
+                                        focusedTextColor = Ab.Text,
+                                        unfocusedTextColor = Ab.Text,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }

@@ -74,6 +74,8 @@ data class AppSettings(
     val cloudAutonomousEnabled: Boolean = false,
     /** Selected Gemini Live prebuilt voice name (Kore, Puck, Aoede, Charon, Fenrir). */
     val cloudLiveVoice: String = "Kore",
+    /** Optional custom system prompt for the autonomous AI receptionist (blank = default). */
+    val cloudAgentPrompt: String = "",
     /** Hard default: saved contacts stay 100% local unless explicitly opted out via risk dialog. */
     val cloudUnknownOnly: Boolean = true,
     val greetingText: String = DEFAULT_GREETING,
@@ -134,6 +136,7 @@ class SettingsStore(ctx: Context) {
         cloudLiveSttEnabled = prefs.getBoolean("cloudLiveSttEnabled", false),
         cloudAutonomousEnabled = prefs.getBoolean("cloudAutonomousEnabled", false),
         cloudLiveVoice = prefs.getString("cloudLiveVoice", "Kore") ?: "Kore",
+        cloudAgentPrompt = prefs.getString("cloudAgentPrompt", "") ?: "",
         cloudUnknownOnly = prefs.getBoolean("cloudUnknownOnly", true),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
@@ -182,6 +185,7 @@ class SettingsStore(ctx: Context) {
             .putBoolean("cloudLiveSttEnabled", s.cloudLiveSttEnabled)
             .putBoolean("cloudAutonomousEnabled", s.cloudAutonomousEnabled)
             .putString("cloudLiveVoice", s.cloudLiveVoice)
+            .putString("cloudAgentPrompt", s.cloudAgentPrompt)
             .putBoolean("cloudUnknownOnly", s.cloudUnknownOnly)
             .putString("greetingText", s.greetingText)
             .apply()
