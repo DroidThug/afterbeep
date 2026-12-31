@@ -76,6 +76,10 @@ data class AppSettings(
     val cloudLiveVoice: String = "Kore",
     /** Optional custom system prompt for the autonomous AI receptionist (blank = default). */
     val cloudAgentPrompt: String = "",
+    /** Optional separate system prompt for saved contacts when cloudUnknownOnly is off. */
+    val cloudAgentKnownPrompt: String = "",
+    /** Hard cap for autonomous AI receptionist session duration (1-10 minutes). */
+    val cloudAgentMaxMinutes: Int = 5,
     /** Hard default: saved contacts stay 100% local unless explicitly opted out via risk dialog. */
     val cloudUnknownOnly: Boolean = true,
     val greetingText: String = DEFAULT_GREETING,
@@ -137,6 +141,8 @@ class SettingsStore(ctx: Context) {
         cloudAutonomousEnabled = prefs.getBoolean("cloudAutonomousEnabled", false),
         cloudLiveVoice = prefs.getString("cloudLiveVoice", "Kore") ?: "Kore",
         cloudAgentPrompt = prefs.getString("cloudAgentPrompt", "") ?: "",
+        cloudAgentKnownPrompt = prefs.getString("cloudAgentKnownPrompt", "") ?: "",
+        cloudAgentMaxMinutes = prefs.getInt("cloudAgentMaxMinutes", 5).coerceIn(1, 10),
         cloudUnknownOnly = prefs.getBoolean("cloudUnknownOnly", true),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
@@ -186,6 +192,8 @@ class SettingsStore(ctx: Context) {
             .putBoolean("cloudAutonomousEnabled", s.cloudAutonomousEnabled)
             .putString("cloudLiveVoice", s.cloudLiveVoice)
             .putString("cloudAgentPrompt", s.cloudAgentPrompt)
+            .putString("cloudAgentKnownPrompt", s.cloudAgentKnownPrompt)
+            .putInt("cloudAgentMaxMinutes", s.cloudAgentMaxMinutes)
             .putBoolean("cloudUnknownOnly", s.cloudUnknownOnly)
             .putString("greetingText", s.greetingText)
             .apply()

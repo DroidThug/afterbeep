@@ -479,6 +479,7 @@ private fun ScreeningAudioSubscreen(
     var hasKey by remember { mutableStateOf(vm.hasCloudKey()) }
     var keyDraft by remember { mutableStateOf("") }
     var cloudAdvExpanded by rememberSaveable { mutableStateOf(false) }
+    var promptTab by rememberSaveable { mutableStateOf(0) } // 0 = Unknown callers, 1 = Saved contacts
     var showContactsRiskSheet by remember { mutableStateOf(false) }
     var testingKey by remember { mutableStateOf(false) }
 
@@ -723,6 +724,15 @@ private fun ScreeningAudioSubscreen(
                                 }
                             }
                             HorizontalDivider(color = Ab.Hairline)
+                            SliderRow(
+                                "AI call limit",
+                                "${s.cloudAgentMaxMinutes} min",
+                                s.cloudAgentMaxMinutes.toFloat(),
+                                1f..10f,
+                            ) { v ->
+                                onUpdate { it.copy(cloudAgentMaxMinutes = v.toInt().coerceIn(1, 10)) }
+                            }
+                            HorizontalDivider(color = Ab.Hairline)
                             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
                                 Text("AI receptionist prompt", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
                                 Text(
@@ -730,15 +740,55 @@ private fun ScreeningAudioSubscreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Ab.Muted,
                                 )
-                                Spacer(Modifier.height(6.dp))
+                                if (!s.cloudUnknownOnly) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Ab.Glass2)
+                                            .border(1.dp, Ab.Hairline, RoundedCornerShape(50))
+                                            .padding(3.dp),
+                                    ) {
+                                        listOf("Unknown callers", "Saved contacts").forEachIndexed { idx, label ->
+                                            val sel = promptTab == idx
+                                            Box(
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(if (sel) Ab.Text else Color.Transparent)
+                                                    .clickable { promptTab = idx }
+                                                    .padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (sel) Ab.Ink else Ab.Muted,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                val editingKnown = !s.cloudUnknownOnly && promptTab == 1
                                 OutlinedTextField(
-                                    value = s.cloudAgentPrompt,
-                                    onValueChange = { txt -> onUpdate { it.copy(cloudAgentPrompt = txt) } },
+                                    value = if (editingKnown) s.cloudAgentKnownPrompt else s.cloudAgentPrompt,
+                                    onValueChange = { txt ->
+                                        onUpdate {
+                                            if (editingKnown) it.copy(cloudAgentKnownPrompt = txt)
+                                            else it.copy(cloudAgentPrompt = txt)
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                     minLines = 3,
                                     placeholder = {
                                         Text(
-                                            dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_SYSTEM_PROMPT,
+                                            if (editingKnown) {
+                                                "Optional prompt for saved contacts (blank = same as unknown callers)"
+                                            } else {
+                                                dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_SYSTEM_PROMPT
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Ab.Faint,
                                         )

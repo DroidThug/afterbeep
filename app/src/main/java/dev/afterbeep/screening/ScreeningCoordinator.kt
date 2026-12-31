@@ -278,7 +278,11 @@ class ScreeningCoordinator(private val app: TriageApp) {
                     romanizeEnabled = settings.romanizeLocalTranscript,
                     isTrai1600 = cur.isTrai1600,
                     voiceName = settings.cloudLiveVoice,
-                    customSystemPrompt = settings.cloudAgentPrompt,
+                    customSystemPrompt = if (isKnown) {
+                        settings.cloudAgentKnownPrompt.ifBlank { settings.cloudAgentPrompt }
+                    } else {
+                        settings.cloudAgentPrompt
+                    },
                     onCallerTranscript = { text, isFinal ->
                         if (isFinal) {
                             _state.update {
@@ -380,11 +384,12 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 )
                 liveAgentClient = agent
                 agent.start()
-                // Hard 5 min autonomous session cap to prevent stuck pocket-calls from burning quota
+                // Configurable autonomous session cap to prevent stuck pocket-calls from burning quota
+                val maxMinutes = settings.cloudAgentMaxMinutes.coerceIn(1, 10)
                 agentCapJob = scope.launch {
-                    delay(300_000L)
+                    delay(maxMinutes * 60_000L)
                     if (liveAgentClient != null && _state.value.active) {
-                        dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent 5m cap reached -> passive recording")
+                        dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ${maxMinutes}m cap reached -> passive recording")
                         stopCloudSockets()
                         _state.update { it.copy(autonomousActive = false, liveVoicemailMode = true, phase = ScreeningPhase.LISTENING) }
                     }
