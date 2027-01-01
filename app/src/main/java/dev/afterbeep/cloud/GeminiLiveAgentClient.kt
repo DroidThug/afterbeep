@@ -34,6 +34,7 @@ class GeminiLiveAgentClient(
     private val customOpeningTurn: String = "",
     private val autoMatchLanguage: Boolean = true,
     private val setupTimeoutMs: Long = SETUP_TIMEOUT_MS,
+    private val sendOpeningOnSetup: Boolean = true,
     private val onCallerTranscript: (String, Boolean) -> Unit,
     private val onAssistantTranscript: (String) -> Unit,
     private val onAudioChunk24k: (ByteArray) -> Unit,
@@ -298,8 +299,12 @@ class GeminiLiveAgentClient(
             if (root.has("setupComplete")) {
                 mainHandler.removeCallbacks(setupTimeout)
                 ready.set(true)
-                GeminiLiveSttClient.logCloud("LiveAgent setupComplete -> triggering opener")
-                sendOpeningTurn(socket)
+                if (sendOpeningOnSetup) {
+                    GeminiLiveSttClient.logCloud("LiveAgent setupComplete -> triggering opener")
+                    sendOpeningTurn(socket)
+                } else {
+                    GeminiLiveSttClient.logCloud("LiveAgent setupComplete -> waiting for callee speech")
+                }
                 return
             }
             if (root.has("error") || root.has("goAway")) {

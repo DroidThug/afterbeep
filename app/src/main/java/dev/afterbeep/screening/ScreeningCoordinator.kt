@@ -402,7 +402,8 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 buildString {
                     append("You are making an outbound phone call on behalf of the user. ")
                     append("Goal: ").append(cur.outboundGoal).append(" ")
-                    append("Sound like a calm, polite, real person speaking casual Indian English — keep replies to 1-2 short sentences. ")
+                    append("Wait quietly until the other person actually picks up and speaks first (ignore ringing tones/beeps). ")
+                    append("Once they answer and say hello, sound like a calm, polite, real person speaking casual Indian English — keep replies to 1-2 short sentences. ")
                     append("Never share OTPs, PINs, card numbers, passwords, or agree to unexpected payments. ")
                     append("Call ring_user_urgent(reason) if the other party needs the user live, ")
                     append("or hang_up(summary, category) once the goal is completed or politely wrapped up.")
@@ -425,6 +426,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
             } else {
                 dev.afterbeep.cloud.GeminiLiveAgentClient.SETUP_TIMEOUT_MS
             },
+            sendOpeningOnSetup = !cur.isOutbound,
             onCallerTranscript = { text, isFinal ->
                 if (isFinal) {
                     _state.update {
