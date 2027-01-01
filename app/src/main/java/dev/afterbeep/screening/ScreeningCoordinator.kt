@@ -414,7 +414,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 settings.cloudAgentPrompt
             },
             customOpeningTurn = if (cur.isOutbound) {
-                "The outbound call is now connected. Wait briefly or say a polite short hello in casual Indian English stating who you're calling for and your goal from your instructions, then listen."
+                ""
             } else if (isKnown) {
                 settings.cloudAgentKnownOpeningPrompt.ifBlank { settings.cloudAgentOpeningPrompt }
             } else {
@@ -427,6 +427,7 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 dev.afterbeep.cloud.GeminiLiveAgentClient.SETUP_TIMEOUT_MS
             },
             sendOpeningOnSetup = !cur.isOutbound,
+            allowTakeMessageTool = !cur.isOutbound,
             onCallerTranscript = { text, isFinal ->
                 if (isFinal) {
                     _state.update {
@@ -535,6 +536,16 @@ class ScreeningCoordinator(private val app: TriageApp) {
                         modelId = dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_MODEL,
                         allowModelFallback = false,
                     )
+                } else if (cur.isOutbound) {
+                    android.util.Log.w("Triage", "Outbound LiveAgent failed -> passive listen: $reason")
+                    _state.update {
+                        it.copy(
+                            autonomousActive = false,
+                            phase = ScreeningPhase.LISTENING,
+                            transcript = it.transcript + TranscriptLine(false, "(AI unavailable — tap Take Over or Chime in)"),
+                        )
+                    }
+                    startLocalTranscriber(settings)
                 } else {
                     android.util.Log.w("Triage", "LiveAgent fallback to local screening: $reason")
                     _state.update { it.copy(autonomousActive = false) }

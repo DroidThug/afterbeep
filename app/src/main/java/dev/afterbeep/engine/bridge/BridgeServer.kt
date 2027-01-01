@@ -303,10 +303,14 @@ class BridgeServer(
         try {
             log("bridge: placing outbound call")
             placeCall(number)
-            // Wait up to 20 s for the cellular stack to enter in-call state
+            // Wait up to 20 s for the cellular stack to enter in-call state (stop early if user hangs up)
             val deadline = System.currentTimeMillis() + 20_000L
-            while (!isInCall() && System.currentTimeMillis() < deadline && running.get()) {
-                Thread.sleep(150)
+            while (!isInCall() && latch.count > 0 && System.currentTimeMillis() < deadline && running.get()) {
+                latch.await(150, TimeUnit.MILLISECONDS)
+            }
+            if (latch.count == 0L) {
+                log("bridge: outbound call cancelled before in-call state")
+                return
             }
             if (!isInCall()) {
                 log("bridge: outbound call did not enter in-call state")
@@ -332,6 +336,7 @@ class BridgeServer(
             )
             session.start(silenceLocal = true)
             activeSession.set(session)
+            answeringInProgress.set(false)
             val targetOut = clientOut.get() ?: out
             BridgeProtocol.writeFrame(targetOut, BridgeProtocol.OP_CALL_ANSWERED)
             log("bridge: outbound duplex session active")

@@ -35,6 +35,7 @@ class GeminiLiveAgentClient(
     private val autoMatchLanguage: Boolean = true,
     private val setupTimeoutMs: Long = SETUP_TIMEOUT_MS,
     private val sendOpeningOnSetup: Boolean = true,
+    private val allowTakeMessageTool: Boolean = true,
     private val onCallerTranscript: (String, Boolean) -> Unit,
     private val onAssistantTranscript: (String) -> Unit,
     private val onAudioChunk24k: (ByteArray) -> Unit,
@@ -205,60 +206,60 @@ class GeminiLiveAgentClient(
             if (isTrai1600) append(" Note: caller uses TRAI 1600- transactional/bank prefix.")
         }
 
-        val tools = JSONArray().put(
-            JSONObject().put(
-                "functionDeclarations",
-                JSONArray()
+        val declarations = JSONArray()
+            .put(
+                JSONObject()
+                    .put("name", "ring_user_urgent")
+                    .put("description", "Ring the user's phone urgently when a real person has an urgent or important call.")
                     .put(
+                        "parameters",
                         JSONObject()
-                            .put("name", "ring_user_urgent")
-                            .put("description", "Ring the user's phone urgently when a real person has an urgent or important call.")
+                            .put("type", "OBJECT")
                             .put(
-                                "parameters",
-                                JSONObject()
-                                    .put("type", "OBJECT")
-                                    .put(
-                                        "properties",
-                                        JSONObject().put(
-                                            "reason",
-                                            JSONObject().put("type", "STRING").put("description", "Short reason the call is urgent")
-                                        )
-                                    )
-                                    .put("required", JSONArray().put("reason"))
+                                "properties",
+                                JSONObject().put(
+                                    "reason",
+                                    JSONObject().put("type", "STRING").put("description", "Short reason the call is urgent")
+                                )
                             )
-                    )
-                    .put(
-                        JSONObject()
-                            .put("name", "take_message")
-                            .put("description", "Switch into passive voicemail recording so the caller can leave a message.")
-                    )
-                    .put(
-                        JSONObject()
-                            .put("name", "hang_up")
-                            .put("description", "Politely end a call after wrapping up or declining spam/telemarketing.")
-                            .put(
-                                "parameters",
-                                JSONObject()
-                                    .put("type", "OBJECT")
-                                    .put(
-                                        "properties",
-                                        JSONObject()
-                                            .put(
-                                                "summary",
-                                                JSONObject().put("type", "STRING").put("description", "Short 1-line summary of the call")
-                                            )
-                                            .put(
-                                                "category",
-                                                JSONObject()
-                                                    .put("type", "STRING")
-                                                    .put("enum", JSONArray(ALLOWED_CATEGORIES.toList()))
-                                                    .put("description", "Call category")
-                                            )
-                                    )
-                                    .put("required", JSONArray().put("summary").put("category"))
-                            )
+                            .put("required", JSONArray().put("reason"))
                     )
             )
+        if (allowTakeMessageTool) {
+            declarations.put(
+                JSONObject()
+                    .put("name", "take_message")
+                    .put("description", "Switch into passive voicemail recording so the caller can leave a message.")
+            )
+        }
+        declarations.put(
+            JSONObject()
+                .put("name", "hang_up")
+                .put("description", "Politely end a call after wrapping up or declining spam/telemarketing.")
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "summary",
+                                    JSONObject().put("type", "STRING").put("description", "Short 1-line summary of the call")
+                                )
+                                .put(
+                                    "category",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("enum", JSONArray(ALLOWED_CATEGORIES.toList()))
+                                        .put("description", "Call category")
+                                )
+                        )
+                        .put("required", JSONArray().put("summary").put("category"))
+                )
+        )
+        val tools = JSONArray().put(
+            JSONObject().put("functionDeclarations", declarations)
         )
 
         val modelPath = modelId.trim().ifBlank { DEFAULT_MODEL }.let {
