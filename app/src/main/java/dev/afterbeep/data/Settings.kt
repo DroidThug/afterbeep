@@ -74,6 +74,8 @@ data class AppSettings(
     val cloudAutonomousEnabled: Boolean = false,
     /** Selected Gemini Live prebuilt voice name (Kore, Puck, Aoede, Charon, Fenrir). */
     val cloudLiveVoice: String = "Kore",
+    /** Selected Gemini Live model (gemini-4-live default, optional gemini-live-duplex-1 / gemini-live-1). */
+    val cloudLiveModel: String = "gemini-4-live",
     /** Optional custom system prompt for the autonomous AI receptionist (blank = default). */
     val cloudAgentPrompt: String = "",
     /** Optional separate system prompt for saved contacts when cloudUnknownOnly is off. */
@@ -140,6 +142,7 @@ class SettingsStore(ctx: Context) {
         cloudLiveSttEnabled = prefs.getBoolean("cloudLiveSttEnabled", false),
         cloudAutonomousEnabled = prefs.getBoolean("cloudAutonomousEnabled", false),
         cloudLiveVoice = prefs.getString("cloudLiveVoice", "Kore") ?: "Kore",
+        cloudLiveModel = prefs.getString("cloudLiveModel", "gemini-4-live") ?: "gemini-4-live",
         cloudAgentPrompt = prefs.getString("cloudAgentPrompt", "") ?: "",
         cloudAgentKnownPrompt = prefs.getString("cloudAgentKnownPrompt", "") ?: "",
         cloudAgentMaxMinutes = prefs.getInt("cloudAgentMaxMinutes", 5).coerceIn(1, 10),
@@ -191,6 +194,7 @@ class SettingsStore(ctx: Context) {
             .putBoolean("cloudLiveSttEnabled", s.cloudLiveSttEnabled)
             .putBoolean("cloudAutonomousEnabled", s.cloudAutonomousEnabled)
             .putString("cloudLiveVoice", s.cloudLiveVoice)
+            .putString("cloudLiveModel", s.cloudLiveModel)
             .putString("cloudAgentPrompt", s.cloudAgentPrompt)
             .putString("cloudAgentKnownPrompt", s.cloudAgentKnownPrompt)
             .putInt("cloudAgentMaxMinutes", s.cloudAgentMaxMinutes)

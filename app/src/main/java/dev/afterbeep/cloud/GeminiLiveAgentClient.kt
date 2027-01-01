@@ -29,6 +29,7 @@ class GeminiLiveAgentClient(
     private val romanizeEnabled: Boolean,
     private val isTrai1600: Boolean,
     private val voiceName: String = "Kore",
+    private val modelId: String = DEFAULT_MODEL,
     private val customSystemPrompt: String = "",
     private val onCallerTranscript: (String, Boolean) -> Unit,
     private val onAssistantTranscript: (String) -> Unit,
@@ -180,7 +181,7 @@ class GeminiLiveAgentClient(
                                 JSONArray().put(
                                     JSONObject().put(
                                         "text",
-                                        "The call just connected. Say briefly that you are speaking on behalf of the person they are calling, ask their name and why they are calling, then wait quietly for their reply."
+                                        "The call just connected. Greet the caller briefly in casual Indian English following your instructions (1 short sentence), then wait quietly for their reply."
                                     )
                                 )
                             )
@@ -254,10 +255,13 @@ class GeminiLiveAgentClient(
             )
         )
 
+        val modelPath = modelId.trim().ifBlank { DEFAULT_MODEL }.let {
+            if (it.startsWith("models/")) it else "models/$it"
+        }
         return JSONObject().put(
             "setup",
             JSONObject()
-                .put("model", MODEL)
+                .put("model", modelPath)
                 .put(
                     "generationConfig",
                     JSONObject()
@@ -451,7 +455,8 @@ class GeminiLiveAgentClient(
 
     companion object {
         private const val TAG = "Triage"
-        private const val MODEL = "models/gemini-4-live"
+        const val DEFAULT_MODEL = "gemini-4-live"
+        val AVAILABLE_MODELS = listOf("gemini-4-live", "gemini-live-duplex-1", "gemini-live-1")
         private const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16

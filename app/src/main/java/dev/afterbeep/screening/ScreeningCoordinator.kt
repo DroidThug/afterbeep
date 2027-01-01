@@ -268,132 +268,18 @@ class ScreeningCoordinator(private val app: TriageApp) {
             if (_state.value.active) launchScreeningSheet()
         }
 
-        // Batch 3: Opt-in Autonomous AI Receptionist (gemini-4-live native audio)
+        // Batch 3: Opt-in Autonomous AI Receptionist (selected Live model, auto-fallback to gemini-4-live -> local)
         if (!cur.liveVoicemailMode && allowCloud && settings.cloudAutonomousEnabled) {
             val apiKey = cloudKeyStore.get()
             if (apiKey != null) {
-                _state.update { it.copy(autonomousActive = true, phase = ScreeningPhase.LISTENING) }
-                val agent = GeminiLiveAgentClient(
+                startLiveAgentSession(
+                    cur = cur,
+                    settings = settings,
+                    isKnown = isKnown,
                     apiKey = apiKey,
-                    romanizeEnabled = settings.romanizeLocalTranscript,
-                    isTrai1600 = cur.isTrai1600,
-                    voiceName = settings.cloudLiveVoice,
-                    customSystemPrompt = if (isKnown) {
-                        settings.cloudAgentKnownPrompt.ifBlank { settings.cloudAgentPrompt }
-                    } else {
-                        settings.cloudAgentPrompt
-                    },
-                    onCallerTranscript = { text, isFinal ->
-                        if (isFinal) {
-                            _state.update {
-                                it.copy(
-                                    transcript = it.transcript + TranscriptLine(fromCaller = true, text = text),
-                                    partialText = "",
-                                )
-                            }
-                            ScreeningService.updateNotification(app)
-                        } else {
-                            _state.update { it.copy(partialText = text) }
-                        }
-                    },
-                    onAssistantTranscript = { text ->
-                        _state.update {
-                            it.copy(
-                                transcript = it.transcript + TranscriptLine(fromCaller = false, text = text),
-                            )
-                        }
-                    },
-                    onAudioChunk24k = { pcm24k ->
-                        if (_state.value.active && !_state.value.chimeInEnabled) {
-                            _state.update { it.copy(phase = ScreeningPhase.SPEAKING) }
-                            replies.enqueueLiveAudio24k(pcm24k, bridge.currentEpoch)
-                        }
-                    },
-                    onBargeInInterrupt = {
-                        pendingHangupJob?.cancel()
-                        pendingHangupJob = null
-                        pendingHangupToolId = null
-                        agentSummaryOverride = null
-                        agentCategoryOverride = null
-                        clearDrainWait()
-                        replies.cancelAndFlush()
-                        _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
-                    },
-                    onToolCallCancelled = { id ->
-                        if (id == pendingHangupToolId) {
-                            pendingHangupJob?.cancel()
-                            pendingHangupJob = null
-                            pendingHangupToolId = null
-                            agentSummaryOverride = null
-                            agentCategoryOverride = null
-                        }
-                    },
-                    onRingUrgent = { reason ->
-                        if (urgentRingFired.compareAndSet(false, true)) {
-                            dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ring_user_urgent ($reason)")
-                            _state.update {
-                                it.copy(transcript = it.transcript + TranscriptLine(false, "(Ringing you — tap Answer Live)"))
-                            }
-                            ScreeningService.updateNotification(app)
-                            startSyntheticRing(force = true)
-                        } else {
-                            dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ring_user_urgent ignored (already rang)")
-                        }
-                    },
-                    onTakeMessage = {
-                        android.util.Log.i("Triage", "LiveAgent tool: take_message -> draining handoff then switching to passive voicemail")
-                        _state.update { it.copy(liveVoicemailMode = true) }
-                        scope.launch(Dispatchers.IO) {
-                            val deadline = System.currentTimeMillis() + 4_000L
-                            while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
-                                delay(80)
-                            }
-                            delay(300L)
-                            if (_state.value.active && _state.value.liveVoicemailMode) {
-                                stopCloudSockets()
-                                _state.update { it.copy(autonomousActive = false, phase = ScreeningPhase.LISTENING) }
-                                startLocalTranscriber(settings)
-                            }
-                        }
-                    },
-                    onHangUp = { toolId, summary, category ->
-                        android.util.Log.i("Triage", "LiveAgent tool: hang_up cat=$category (waiting for goodbye drain)")
-                        if (summary.isNotBlank()) agentSummaryOverride = summary
-                        agentCategoryOverride = category
-                        pendingHangupToolId = toolId
-                        pendingHangupJob?.cancel()
-                        pendingHangupJob = scope.launch(Dispatchers.IO) {
-                            val deadline = System.currentTimeMillis() + 4_500L
-                            while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
-                                delay(80)
-                            }
-                            delay(500L)
-                            if (_state.value.active) hangup()
-                        }
-                    },
-                    onFallback = { reason ->
-                        android.util.Log.w("Triage", "LiveAgent fallback to local screening: $reason")
-                        agentCapJob?.cancel()
-                        agentCapJob = null
-                        liveAgentClient = null
-                        if (_state.value.active) {
-                            _state.update { it.copy(autonomousActive = false) }
-                            startLocalSttAndOpener(cur, settings, isKnown)
-                        }
-                    },
+                    modelId = settings.cloudLiveModel,
+                    allowModelFallback = settings.cloudLiveModel != dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_MODEL,
                 )
-                liveAgentClient = agent
-                agent.start()
-                // Configurable autonomous session cap to prevent stuck pocket-calls from burning quota
-                val maxMinutes = settings.cloudAgentMaxMinutes.coerceIn(1, 10)
-                agentCapJob = scope.launch {
-                    delay(maxMinutes * 60_000L)
-                    if (liveAgentClient != null && _state.value.active) {
-                        dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ${maxMinutes}m cap reached -> passive recording")
-                        stopCloudSockets()
-                        _state.update { it.copy(autonomousActive = false, liveVoicemailMode = true, phase = ScreeningPhase.LISTENING) }
-                    }
-                }
                 return
             }
         }
@@ -435,6 +321,152 @@ class ScreeningCoordinator(private val app: TriageApp) {
         }
 
         startLocalSttAndOpener(cur, settings, isKnown)
+    }
+
+    private fun startLiveAgentSession(
+        cur: ScreeningUiState,
+        settings: AppSettings,
+        isKnown: Boolean,
+        apiKey: String,
+        modelId: String,
+        allowModelFallback: Boolean,
+    ) {
+        _state.update { it.copy(autonomousActive = true, phase = ScreeningPhase.LISTENING) }
+        val agent = GeminiLiveAgentClient(
+            apiKey = apiKey,
+            romanizeEnabled = settings.romanizeLocalTranscript,
+            isTrai1600 = cur.isTrai1600,
+            voiceName = settings.cloudLiveVoice,
+            modelId = modelId,
+            customSystemPrompt = if (isKnown) {
+                settings.cloudAgentKnownPrompt.ifBlank { settings.cloudAgentPrompt }
+            } else {
+                settings.cloudAgentPrompt
+            },
+            onCallerTranscript = { text, isFinal ->
+                if (isFinal) {
+                    _state.update {
+                        it.copy(
+                            transcript = it.transcript + TranscriptLine(fromCaller = true, text = text),
+                            partialText = "",
+                        )
+                    }
+                    ScreeningService.updateNotification(app)
+                } else {
+                    _state.update { it.copy(partialText = text) }
+                }
+            },
+            onAssistantTranscript = { text ->
+                _state.update {
+                    it.copy(
+                        transcript = it.transcript + TranscriptLine(fromCaller = false, text = text),
+                    )
+                }
+            },
+            onAudioChunk24k = { pcm24k ->
+                if (_state.value.active && !_state.value.chimeInEnabled) {
+                    _state.update { it.copy(phase = ScreeningPhase.SPEAKING) }
+                    replies.enqueueLiveAudio24k(pcm24k, bridge.currentEpoch)
+                }
+            },
+            onBargeInInterrupt = {
+                pendingHangupJob?.cancel()
+                pendingHangupJob = null
+                pendingHangupToolId = null
+                agentSummaryOverride = null
+                agentCategoryOverride = null
+                clearDrainWait()
+                replies.cancelAndFlush()
+                _state.update { if (it.active) it.copy(phase = ScreeningPhase.LISTENING) else it }
+            },
+            onToolCallCancelled = { id ->
+                if (id == pendingHangupToolId) {
+                    pendingHangupJob?.cancel()
+                    pendingHangupJob = null
+                    pendingHangupToolId = null
+                    agentSummaryOverride = null
+                    agentCategoryOverride = null
+                }
+            },
+            onRingUrgent = { reason ->
+                if (urgentRingFired.compareAndSet(false, true)) {
+                    dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ring_user_urgent ($reason)")
+                    _state.update {
+                        it.copy(transcript = it.transcript + TranscriptLine(false, "(Ringing you — tap Answer Live)"))
+                    }
+                    ScreeningService.updateNotification(app)
+                    startSyntheticRing(force = true)
+                } else {
+                    dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ring_user_urgent ignored (already rang)")
+                }
+            },
+            onTakeMessage = {
+                android.util.Log.i("Triage", "LiveAgent tool: take_message -> draining handoff then switching to passive voicemail")
+                _state.update { it.copy(liveVoicemailMode = true) }
+                scope.launch(Dispatchers.IO) {
+                    val deadline = System.currentTimeMillis() + 4_000L
+                    while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
+                        delay(80)
+                    }
+                    delay(300L)
+                    if (_state.value.active && _state.value.liveVoicemailMode) {
+                        stopCloudSockets()
+                        _state.update { it.copy(autonomousActive = false, phase = ScreeningPhase.LISTENING) }
+                        startLocalTranscriber(settings)
+                    }
+                }
+            },
+            onHangUp = { toolId, summary, category ->
+                android.util.Log.i("Triage", "LiveAgent tool: hang_up cat=$category (waiting for goodbye drain)")
+                if (summary.isNotBlank()) agentSummaryOverride = summary
+                agentCategoryOverride = category
+                pendingHangupToolId = toolId
+                pendingHangupJob?.cancel()
+                pendingHangupJob = scope.launch(Dispatchers.IO) {
+                    val deadline = System.currentTimeMillis() + 4_500L
+                    while (replies.isLiveQueueDraining && System.currentTimeMillis() < deadline && _state.value.active) {
+                        delay(80)
+                    }
+                    delay(500L)
+                    if (_state.value.active) hangup()
+                }
+            },
+            onFallback = { reason ->
+                agentCapJob?.cancel()
+                agentCapJob = null
+                liveAgentClient = null
+                if (!_state.value.active) return@GeminiLiveAgentClient
+                if (allowModelFallback) {
+                    dev.afterbeep.cloud.GeminiLiveSttClient.logCloud(
+                        "LiveAgent $modelId failed ($reason) -> falling back to ${dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_MODEL}"
+                    )
+                    startLiveAgentSession(
+                        cur = cur,
+                        settings = settings,
+                        isKnown = isKnown,
+                        apiKey = apiKey,
+                        modelId = dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_MODEL,
+                        allowModelFallback = false,
+                    )
+                } else {
+                    android.util.Log.w("Triage", "LiveAgent fallback to local screening: $reason")
+                    _state.update { it.copy(autonomousActive = false) }
+                    startLocalSttAndOpener(cur, settings, isKnown)
+                }
+            },
+        )
+        liveAgentClient = agent
+        agent.start()
+        // Configurable autonomous session cap to prevent stuck pocket-calls from burning quota
+        val maxMinutes = settings.cloudAgentMaxMinutes.coerceIn(1, 10)
+        agentCapJob = scope.launch {
+            delay(maxMinutes * 60_000L)
+            if (liveAgentClient != null && _state.value.active) {
+                dev.afterbeep.cloud.GeminiLiveSttClient.logCloud("LiveAgent ${maxMinutes}m cap reached -> passive recording")
+                stopCloudSockets()
+                _state.update { it.copy(autonomousActive = false, liveVoicemailMode = true, phase = ScreeningPhase.LISTENING) }
+            }
+        }
     }
 
     private fun startLocalSttAndOpener(cur: ScreeningUiState, settings: AppSettings, isKnown: Boolean) {

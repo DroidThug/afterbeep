@@ -660,6 +660,43 @@ private fun ScreeningAudioSubscreen(
                     }
                     AnimatedVisibility(s.cloudAutonomousEnabled) {
                         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+                            Text("AI model", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                dev.afterbeep.cloud.GeminiLiveAgentClient.AVAILABLE_MODELS.forEach { model ->
+                                    val sel = s.cloudLiveModel == model
+                                    val shortLabel = model.removePrefix("gemini-")
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (sel) Ab.Text else Ab.Glass2)
+                                            .border(1.dp, if (sel) Ab.Text else Ab.Hairline, RoundedCornerShape(50))
+                                            .clickable { onUpdate { it.copy(cloudLiveModel = model) } }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            shortLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (sel) Ab.Ink else Ab.Muted,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            if (s.cloudLiveModel != dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_MODEL) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Auto-falls back to gemini-4-live if rate-limited or unavailable.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ab.Faint,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
                             Text("AI voice", style = MaterialTheme.typography.bodySmall, color = Ab.Muted)
                             Spacer(Modifier.height(6.dp))
                             Row(
