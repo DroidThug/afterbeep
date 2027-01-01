@@ -88,6 +88,10 @@ data class AppSettings(
     val cloudAgentAutoLangMatch: Boolean = true,
     /** Hard cap for autonomous AI receptionist session duration (1-10 minutes). */
     val cloudAgentMaxMinutes: Int = 5,
+    /** Opt-in: flip answered Call Log row (type=1) to Missed (type=3) for voicemail/unanswered screened calls. */
+    val markVoicemailAsMissed: Boolean = false,
+    /** Opt-in: insert saved voicemails via VoicemailContract (visible in Google Phone dialer Voicemail tab). */
+    val syncVoicemailsToCallLog: Boolean = false,
     /** Hard default: saved contacts stay 100% local unless explicitly opted out via risk dialog. */
     val cloudUnknownOnly: Boolean = true,
     val greetingText: String = DEFAULT_GREETING,
@@ -155,6 +159,8 @@ class SettingsStore(ctx: Context) {
         cloudAgentKnownOpeningPrompt = prefs.getString("cloudAgentKnownOpeningPrompt", "") ?: "",
         cloudAgentAutoLangMatch = prefs.getBoolean("cloudAgentAutoLangMatch", true),
         cloudAgentMaxMinutes = prefs.getInt("cloudAgentMaxMinutes", 5).coerceIn(1, 10),
+        markVoicemailAsMissed = prefs.getBoolean("markVoicemailAsMissed", false),
+        syncVoicemailsToCallLog = prefs.getBoolean("syncVoicemailsToCallLog", false),
         cloudUnknownOnly = prefs.getBoolean("cloudUnknownOnly", true),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
     )
@@ -210,6 +216,8 @@ class SettingsStore(ctx: Context) {
             .putString("cloudAgentKnownOpeningPrompt", s.cloudAgentKnownOpeningPrompt)
             .putBoolean("cloudAgentAutoLangMatch", s.cloudAgentAutoLangMatch)
             .putInt("cloudAgentMaxMinutes", s.cloudAgentMaxMinutes)
+            .putBoolean("markVoicemailAsMissed", s.markVoicemailAsMissed)
+            .putBoolean("syncVoicemailsToCallLog", s.syncVoicemailsToCallLog)
             .putBoolean("cloudUnknownOnly", s.cloudUnknownOnly)
             .putString("greetingText", s.greetingText)
             .apply()

@@ -45,6 +45,8 @@ object BridgeProtocol {
     const val OP_PING: Byte = 0x17              // empty
     const val OP_AUTH: Byte = 0x18              // UTF-8 hex token from bridge.json
     const val OP_CMD_MIC_MUTE: Byte = 0x19      // payload[0]: 1 = mute physical mic, 0 = unmute (chime in)
+    const val OP_CMD_MARK_MISSED: Byte = 0x1A   // UTF-8 caller number to flip type=1 -> type=3 in Call Log
+    const val OP_CMD_PLACE_CALL: Byte = 0x1B    // UTF-8 number to dial outbound via uid 2000 + attach duplex bridge
 
     val EMPTY = ByteArray(0)
 

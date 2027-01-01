@@ -33,6 +33,7 @@ class GeminiLiveAgentClient(
     private val customSystemPrompt: String = "",
     private val customOpeningTurn: String = "",
     private val autoMatchLanguage: Boolean = true,
+    private val setupTimeoutMs: Long = SETUP_TIMEOUT_MS,
     private val onCallerTranscript: (String, Boolean) -> Unit,
     private val onAssistantTranscript: (String) -> Unit,
     private val onAudioChunk24k: (ByteArray) -> Unit,
@@ -64,7 +65,7 @@ class GeminiLiveAgentClient(
             triggerFallback("empty API key")
             return
         }
-        mainHandler.postDelayed(setupTimeout, SETUP_TIMEOUT_MS)
+        mainHandler.postDelayed(setupTimeout, setupTimeoutMs)
         val req = Request.Builder()
             .url(WS_ENDPOINT)
             .header("x-goog-api-key", cleanKey)
@@ -464,7 +465,8 @@ class GeminiLiveAgentClient(
         private const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16
-        private const val SETUP_TIMEOUT_MS = 5000L
+        const val SETUP_TIMEOUT_MS = 5000L
+        const val FALLBACK_SETUP_TIMEOUT_MS = 2500L
         const val DEFAULT_OPENING_TURN =
             "The call just connected. Greet the caller briefly in casual Indian English following your instructions (1 short sentence), then wait quietly for their reply."
         const val LANGUAGE_MATCH_INSTRUCTION =

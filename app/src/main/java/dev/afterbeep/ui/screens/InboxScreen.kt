@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,18 +36,28 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.PhoneForwarded
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,11 +74,13 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.afterbeep.TriageApp
 import dev.afterbeep.audio.PlaybackState
 import dev.afterbeep.data.Voicemail
 import dev.afterbeep.engine.EngineStatus
@@ -87,6 +101,7 @@ private enum class TriageFilter(val label: String) {
     All("All"), Unread("Unread"), Screened("Screened"), Voicemail("Voicemail"), Blocked("Blocked")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, onEngineClick: () -> Unit) {
     val messages by vm.messages.collectAsStateWithLifecycle()
@@ -100,6 +115,7 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
     var filterMenuOpen by remember { mutableStateOf(false) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    var showOutboundSheet by remember { mutableStateOf(false) }
 
     val pool = remember(messages, showArchived) { messages.filter { it.archived == showArchived } }
     val filtered = remember(pool, filter, expanded) {
@@ -167,6 +183,24 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
                             color = Ab.Muted,
                         )
                     }
+                    // Top-right Outbound AI Call trigger (Duplex-style)
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Ab.Glass1)
+                            .border(1.dp, Ab.Hairline, CircleShape)
+                            .clickable { showOutboundSheet = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.PhoneForwarded,
+                            contentDescription = "New AI call",
+                            tint = Ab.Mint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     // Top-right Archive toggle (cleaner than a 6th filter pill)
                     Box(
                         Modifier
@@ -297,6 +331,9 @@ fun InboxScreen(vm: MainViewModel, openId: String?, consumedOpen: () -> Unit, on
                     )
                 }
             }
+        }
+        if (showOutboundSheet) {
+            OutboundAiCallSheet(onDismiss = { showOutboundSheet = false })
         }
     }
 }
@@ -592,3 +629,118 @@ private fun EmptyState(archived: Boolean, filter: TriageFilter, running: Boolean
 
 private fun relative(t: Long): String =
     DateUtils.getRelativeTimeSpanString(t, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OutboundAiCallSheet(
+    onDismiss: () -> Unit,
+) {
+    var number by remember { mutableStateOf("") }
+    var goal by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val app = TriageApp.instance
+    val presets = listOf(
+        "Book appointment" to "Book an appointment for tomorrow evening and confirm the time and fee.",
+        "Check order status" to "Ask for the current delivery status and estimated arrival time.",
+        "Opening hours" to "Ask what time they open and close today.",
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Ab.Surface,
+        contentColor = Ab.Text,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
+            Text("Place an AI call", style = MaterialTheme.typography.titleLarge, color = Ab.Text)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Triage dials the number and lets Gemini Live talk for you. You can whisper hints, take over, or hang up anytime.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Ab.Muted,
+            )
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = number,
+                onValueChange = { number = it; errorMsg = null },
+                label = { Text("Phone number") },
+                placeholder = { Text("+91 98765 43210") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Ab.HairlineHi,
+                    unfocusedBorderColor = Ab.Hairline,
+                    cursorColor = Ab.Text,
+                    focusedTextColor = Ab.Text,
+                    unfocusedTextColor = Ab.Text,
+                ),
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = goal,
+                onValueChange = { goal = it; errorMsg = null },
+                label = { Text("What should Gemini say / do?") },
+                placeholder = { Text("e.g., Book a haircut tomorrow at 5 PM for Sai") },
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Ab.HairlineHi,
+                    unfocusedBorderColor = Ab.Hairline,
+                    cursorColor = Ab.Text,
+                    focusedTextColor = Ab.Text,
+                    unfocusedTextColor = Ab.Text,
+                ),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.forEach { (label, prompt) ->
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Ab.Glass2)
+                            .border(1.dp, Ab.Hairline, RoundedCornerShape(50))
+                            .clickable { goal = prompt; errorMsg = null }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = Ab.Muted)
+                    }
+                }
+            }
+            if (!errorMsg.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = Ab.Coral)
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    val err = app.screening.startOutboundAiCall(number, goal)
+                    if (err != null) errorMsg = err else onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Ab.Mint,
+                    contentColor = Ab.Ink,
+                ),
+            ) {
+                Icon(Icons.Rounded.PhoneForwarded, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Start AI call", style = MaterialTheme.typography.labelLarge)
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}

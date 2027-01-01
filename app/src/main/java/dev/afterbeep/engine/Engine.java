@@ -115,7 +115,9 @@ public final class Engine {
                     }
                     return kotlin.Unit.INSTANCE;
                 },
-                msg -> { log(msg); return kotlin.Unit.INSTANCE; }
+                msg -> { log(msg); return kotlin.Unit.INSTANCE; },
+                num -> { markRecentCallAsMissed(num); return kotlin.Unit.INSTANCE; },
+                num -> { placeOutboundCall(num); return kotlin.Unit.INSTANCE; }
         );
         bridgeServer.start();
 
@@ -146,6 +148,76 @@ public final class Engine {
     }
 
     // ------------------------------------------------------------------ call handling
+
+    static void markRecentCallAsMissed(String number) {
+        try {
+            String digits = number == null ? "" : number.replaceAll("[^0-9]", "");
+            if (digits.length() > 10) digits = digits.substring(digits.length() - 10);
+            if (digits.length() < 6) return;
+            // Allow Telecom a moment to commit the answered Call Log row after hangup.
+            Thread.sleep(1500);
+            long minDate = System.currentTimeMillis() - 10L * 60L * 1000L;
+            String where = "type=1 AND date>" + minDate + " AND number LIKE \"%" + digits + "%\"";
+            Process q = new ProcessBuilder(
+                    "content", "query",
+                    "--uri", "content://call_log/calls",
+                    "--projection", "_id:date",
+                    "--where", where
+            ).redirectErrorStream(true).start();
+            String bestId = null;
+            long bestDate = -1L;
+            try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(q.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    java.util.regex.Matcher mid = java.util.regex.Pattern.compile("_id=(\\d+)").matcher(line);
+                    java.util.regex.Matcher md = java.util.regex.Pattern.compile("date=(\\d+)").matcher(line);
+                    if (mid.find() && md.find()) {
+                        long d = Long.parseLong(md.group(1));
+                        if (d > bestDate) {
+                            bestDate = d;
+                            bestId = mid.group(1);
+                        }
+                    }
+                }
+            }
+            q.waitFor();
+            if (bestId == null) {
+                log("markMissed: no recent answered row for " + mask(number));
+                return;
+            }
+            Process u = new ProcessBuilder(
+                    "content", "update",
+                    "--uri", "content://call_log/calls",
+                    "--bind", "type:i:3",
+                    "--bind", "duration:l:0",
+                    "--bind", "new:i:1",
+                    "--where", "_id=" + bestId
+            ).redirectErrorStream(true).start();
+            u.waitFor();
+            log("markMissed: flipped _id=" + bestId + " (" + mask(number) + ") -> type=3");
+        } catch (Throwable t) {
+            log("markMissed failed: " + t.getMessage());
+        }
+    }
+
+    static void placeOutboundCall(String number) {
+        try {
+            String clean = number == null ? "" : number.trim().replaceAll("[^0-9+]", "");
+            if (clean.length() < 3) {
+                log("placeOutboundCall: invalid number");
+                return;
+            }
+            log("placeOutboundCall: dialing " + mask(clean));
+            Process p = new ProcessBuilder(
+                    "am", "start",
+                    "-a", "android.intent.action.CALL",
+                    "-d", "tel:" + clean
+            ).redirectErrorStream(true).start();
+            p.waitFor();
+        } catch (Throwable t) {
+            log("placeOutboundCall failed: " + t.getMessage());
+        }
+    }
 
     static void writeBlockedStub(String number, String reason) {
         try {

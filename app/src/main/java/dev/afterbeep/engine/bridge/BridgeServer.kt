@@ -34,6 +34,8 @@ class BridgeServer(
     private val isRinging: () -> Boolean,
     private val waitForInCallMode: () -> Unit,
     private val log: (String) -> Unit,
+    private val markCallMissed: (String) -> Unit = {},
+    private val placeCall: (String) -> Unit = {},
 ) {
     private val running = AtomicBoolean(false)
     private val clientSocket = AtomicReference<Socket?>(null)
@@ -227,6 +229,24 @@ class BridgeServer(
                         activeSession.getAndSet(null)?.stopAfterHangup("hangup_cmd")
                         callDoneLatch.get()?.countDown()
                     }
+                    BridgeProtocol.OP_CMD_MARK_MISSED -> {
+                        val number = String(frame.payload, Charsets.UTF_8).trim()
+                        if (number.isNotEmpty()) {
+                            Thread({ markCallMissed(number) }, "bridge-mark-missed").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }
+                    }
+                    BridgeProtocol.OP_CMD_PLACE_CALL -> {
+                        val number = String(frame.payload, Charsets.UTF_8).trim()
+                        if (number.isNotEmpty()) {
+                            Thread({ startOutboundSession(out, number) }, "bridge-outbound").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -273,6 +293,62 @@ class BridgeServer(
             activeSession.getAndSet(null)?.stopAfterHangup("start_failed")
         } finally {
             answeringInProgress.set(false)
+        }
+    }
+
+    private fun startOutboundSession(out: DataOutputStream, number: String) {
+        if (activeSession.get() != null || !answeringInProgress.compareAndSet(false, true)) return
+        val latch = CountDownLatch(1)
+        callDoneLatch.set(latch)
+        try {
+            log("bridge: placing outbound call")
+            placeCall(number)
+            // Wait up to 20 s for the cellular stack to enter in-call state
+            val deadline = System.currentTimeMillis() + 20_000L
+            while (!isInCall() && System.currentTimeMillis() < deadline && running.get()) {
+                Thread.sleep(150)
+            }
+            if (!isInCall()) {
+                log("bridge: outbound call did not enter in-call state")
+                val targetOut = clientOut.get() ?: out
+                runCatching {
+                    BridgeProtocol.writeFrame(targetOut, BridgeProtocol.OP_CALL_ENDED, 0, "outbound_failed".toByteArray(Charsets.UTF_8))
+                }
+                return
+            }
+            waitForInCallMode()
+            val session = DuplexAudioSession(
+                router = router,
+                socketOut = out,
+                isInCall = isInCall,
+                onEnded = { reason ->
+                    val targetOut = clientOut.get() ?: out
+                    runCatching {
+                        BridgeProtocol.writeFrame(targetOut, BridgeProtocol.OP_CALL_ENDED, 0, reason.toByteArray(Charsets.UTF_8))
+                    }
+                    callDoneLatch.get()?.countDown()
+                },
+                log = log,
+            )
+            session.start(silenceLocal = true)
+            activeSession.set(session)
+            val targetOut = clientOut.get() ?: out
+            BridgeProtocol.writeFrame(targetOut, BridgeProtocol.OP_CALL_ANSWERED)
+            log("bridge: outbound duplex session active")
+            while (latch.count > 0 && running.get()) {
+                latch.await(250, TimeUnit.MILLISECONDS)
+            }
+        } catch (t: Throwable) {
+            log("bridge: startOutboundSession failed: $t")
+            val targetOut = clientOut.get() ?: out
+            runCatching {
+                BridgeProtocol.writeFrame(targetOut, BridgeProtocol.OP_CALL_ENDED, 0, "outbound_error".toByteArray(Charsets.UTF_8))
+            }
+            activeSession.getAndSet(null)?.stopAfterHangup("outbound_failed")
+        } finally {
+            answeringInProgress.set(false)
+            callDoneLatch.set(null)
+            activeSession.getAndSet(null)?.stopAfterHangup("outbound_cleanup")
         }
     }
 

@@ -59,6 +59,8 @@ data class ScreeningUiState(
     val syntheticRinging: Boolean = false,
     val liveVoicemailMode: Boolean = false,
     val autonomousActive: Boolean = false,
+    val isOutbound: Boolean = false,
+    val outboundGoal: String = "",
     val chips: List<QuickReplyChip> = emptyList(),
 ) {
     val displayName: String get() = callerName ?: callerNumber.ifBlank { "Unknown caller" }
@@ -238,6 +240,44 @@ class ScreeningCoordinator(private val app: TriageApp) {
         bridge.answerCall(silenceLocal = repo.settings.state.value.silenceLocal)
     }
 
+    /** Initiates an outbound Duplex-style AI call via the uid 2000 daemon + Gemini Live. */
+    fun startOutboundAiCall(number: String, goal: String): String? {
+        val cleanNum = number.trim().filter { it.isDigit() || it == '+' }
+        val cleanGoal = goal.trim()
+        if (cleanNum.length < 3) return "Enter a valid phone number."
+        if (cleanGoal.isEmpty()) return "Enter what you want the AI to do."
+        if (!bridge.connected.value) return "Engine bridge is offline. Start Triage engine first."
+        if (!cloudKeyStore.hasKey()) return "Add a Gemini API key in Rules → Screening & Audio first."
+        if (_state.value.active) return "A call session is already active."
+
+        startedAsVoicemail = false
+        isManualSession = false
+        silenceMonitor.reset()
+        stopCloudSockets()
+        agentSummaryOverride = null
+        agentCategoryOverride = null
+        pendingHangupToolId = null
+        urgentRingFired.set(false)
+
+        val resolvedName = repo.lookupName(cleanNum)
+        _state.value = ScreeningUiState(
+            active = true,
+            startedAtMs = System.currentTimeMillis(),
+            callerNumber = cleanNum,
+            callerName = resolvedName,
+            isTrai1600 = false,
+            phase = ScreeningPhase.ANSWERING,
+            autonomousActive = true,
+            isOutbound = true,
+            outboundGoal = cleanGoal,
+            chips = defaultChips,
+        )
+        ScreeningService.start(app)
+        launchScreeningSheet()
+        bridge.placeOutboundCall(cleanNum)
+        return null
+    }
+
     private fun onCallAnswered() {
         val cur = _state.value
         val settings = repo.settings.state.value
@@ -266,6 +306,25 @@ class ScreeningCoordinator(private val app: TriageApp) {
         scope.launch {
             delay(450)
             if (_state.value.active) launchScreeningSheet()
+        }
+
+        // Outbound Duplex-style AI call: always route to Gemini Live with the user's goal prompt.
+        if (cur.isOutbound) {
+            val apiKey = cloudKeyStore.get()
+            if (apiKey != null) {
+                startLiveAgentSession(
+                    cur = cur,
+                    settings = settings,
+                    isKnown = isKnown,
+                    apiKey = apiKey,
+                    modelId = settings.cloudLiveModel,
+                    allowModelFallback = settings.cloudLiveModel != dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_MODEL,
+                )
+            } else {
+                android.util.Log.w("Triage", "Outbound AI call missing API key -> hanging up")
+                hangup()
+            }
+            return
         }
 
         // Batch 3: Opt-in Autonomous AI Receptionist (selected Live model, auto-fallback to gemini-4-live -> local)
@@ -332,23 +391,40 @@ class ScreeningCoordinator(private val app: TriageApp) {
         allowModelFallback: Boolean,
     ) {
         _state.update { it.copy(autonomousActive = true, phase = ScreeningPhase.LISTENING) }
-        val agent = GeminiLiveAgentClient(
+        lateinit var agent: GeminiLiveAgentClient
+        agent = GeminiLiveAgentClient(
             apiKey = apiKey,
             romanizeEnabled = settings.romanizeLocalTranscript,
             isTrai1600 = cur.isTrai1600,
             voiceName = settings.cloudLiveVoice,
             modelId = modelId,
-            customSystemPrompt = if (isKnown) {
+            customSystemPrompt = if (cur.isOutbound) {
+                buildString {
+                    append("You are making an outbound phone call on behalf of the user. ")
+                    append("Goal: ").append(cur.outboundGoal).append(" ")
+                    append("Sound like a calm, polite, real person speaking casual Indian English — keep replies to 1-2 short sentences. ")
+                    append("Never share OTPs, PINs, card numbers, passwords, or agree to unexpected payments. ")
+                    append("Call ring_user_urgent(reason) if the other party needs the user live, ")
+                    append("or hang_up(summary, category) once the goal is completed or politely wrapped up.")
+                }
+            } else if (isKnown) {
                 settings.cloudAgentKnownPrompt.ifBlank { settings.cloudAgentPrompt }
             } else {
                 settings.cloudAgentPrompt
             },
-            customOpeningTurn = if (isKnown) {
+            customOpeningTurn = if (cur.isOutbound) {
+                "The outbound call is now connected. Wait briefly or say a polite short hello in casual Indian English stating who you're calling for and your goal from your instructions, then listen."
+            } else if (isKnown) {
                 settings.cloudAgentKnownOpeningPrompt.ifBlank { settings.cloudAgentOpeningPrompt }
             } else {
                 settings.cloudAgentOpeningPrompt
             },
             autoMatchLanguage = settings.cloudAgentAutoLangMatch,
+            setupTimeoutMs = if (allowModelFallback) {
+                dev.afterbeep.cloud.GeminiLiveAgentClient.FALLBACK_SETUP_TIMEOUT_MS
+            } else {
+                dev.afterbeep.cloud.GeminiLiveAgentClient.SETUP_TIMEOUT_MS
+            },
             onCallerTranscript = { text, isFinal ->
                 if (isFinal) {
                     _state.update {
@@ -438,10 +514,13 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 }
             },
             onFallback = { reason ->
+                if (liveAgentClient !== agent) return@GeminiLiveAgentClient
                 agentCapJob?.cancel()
                 agentCapJob = null
                 liveAgentClient = null
-                if (!_state.value.active) return@GeminiLiveAgentClient
+                replies.cancelAndFlush()
+                val st = _state.value
+                if (!st.active || st.chimeInEnabled || st.liveVoicemailMode) return@GeminiLiveAgentClient
                 if (allowModelFallback) {
                     dev.afterbeep.cloud.GeminiLiveSttClient.logCloud(
                         "LiveAgent $modelId failed ($reason) -> falling back to ${dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_MODEL}"
@@ -826,8 +905,11 @@ class ScreeningCoordinator(private val app: TriageApp) {
         val recorder: StereoWaveRecorder,
         val transcript: List<TranscriptLine>,
         val liveVoicemailMode: Boolean,
+        val callerNumber: String,
         val callerName: String?,
+        val startedAtMs: Long,
         val isTrai1600: Boolean,
+        val isOutbound: Boolean,
     )
 
     private fun stopCloudSockets() {
@@ -861,8 +943,11 @@ class ScreeningCoordinator(private val app: TriageApp) {
             recorder = rec,
             transcript = snap.transcript,
             liveVoicemailMode = snap.liveVoicemailMode,
+            callerNumber = snap.callerNumber,
             callerName = snap.callerName,
+            startedAtMs = if (snap.startedAtMs > 0L) snap.startedAtMs else System.currentTimeMillis(),
             isTrai1600 = snap.isTrai1600,
+            isOutbound = snap.isOutbound,
         )
     }
 
@@ -882,6 +967,21 @@ class ScreeningCoordinator(private val app: TriageApp) {
                 if (rec.finish(source = source, transcript = snap.transcript)) {
                     repo.refresh()
                     val s = repo.settings.state.value
+                    if (!isTakeover && !snap.isOutbound && s.markVoicemailAsMissed && snap.callerNumber.isNotBlank()) {
+                        bridge.markCallAsMissed(snap.callerNumber)
+                    }
+                    if (!isTakeover && !snap.isOutbound && s.syncVoicemailsToCallLog && snap.callerNumber.isNotBlank()) {
+                        val wavFile = File(repo.inboxDir, "${rec.id}.wav")
+                        val tx = snap.transcript.filter { it.fromCaller }.joinToString(" ") { it.text }.ifBlank { null }
+                        dev.afterbeep.data.VoicemailCallLogSync.syncToSystemVoicemail(
+                            ctx = app,
+                            number = snap.callerNumber,
+                            dateMs = snap.startedAtMs,
+                            durationSec = (rec.durationMs / 1000L).coerceAtLeast(1L),
+                            wavFile = wavFile,
+                            transcription = tx,
+                        )
+                    }
                     val agentSum = agentSummaryOverride
                     val agentCat = agentCategoryOverride ?: "Other"
                     agentSummaryOverride = null

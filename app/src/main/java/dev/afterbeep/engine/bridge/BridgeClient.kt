@@ -194,6 +194,20 @@ class BridgeClient(private val dataDir: File) {
         send(BridgeProtocol.OP_CMD_HANGUP)
     }
 
+    /** Asks uid 2000 daemon to flip the most recent answered Call Log row for [number] to missed (type=3). */
+    fun markCallAsMissed(number: String) {
+        val clean = number.trim()
+        if (clean.isEmpty()) return
+        send(BridgeProtocol.OP_CMD_MARK_MISSED, payload = clean.toByteArray(Charsets.UTF_8))
+    }
+
+    /** Asks uid 2000 daemon to place an outbound call to [number] and attach the duplex bridge when active. */
+    fun placeOutboundCall(number: String) {
+        val clean = number.trim()
+        if (clean.isEmpty()) return
+        send(BridgeProtocol.OP_CMD_PLACE_CALL, payload = clean.toByteArray(Charsets.UTF_8))
+    }
+
     private val sendExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "bridge-client-tx").apply { isDaemon = true }
     }

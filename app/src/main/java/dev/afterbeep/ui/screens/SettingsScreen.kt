@@ -931,6 +931,35 @@ private fun ScreeningAudioSubscreen(
                     ToggleRow("Block screenshots", "Hide live screening from captures & recents", s.flagSecureScreening, Ab.Text) { v ->
                         onUpdate { it.copy(flagSecureScreening = v) }
                     }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ToggleRow("Mark voicemail as missed", "Flip answered Call Log rows to Missed (type 3)", s.markVoicemailAsMissed, Ab.Mint) { v ->
+                        onUpdate { it.copy(markVoicemailAsMissed = v) }
+                    }
+                    val addVmLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        onUpdate { it.copy(syncVoicemailsToCallLog = granted) }
+                    }
+                    HorizontalDivider(color = Ab.Hairline)
+                    ToggleRow(
+                        "Sync to system Voicemail tab",
+                        "Best with Google Phone dialer (VoicemailContract)",
+                        s.syncVoicemailsToCallLog,
+                        Ab.Mint,
+                    ) { want ->
+                        if (!want) {
+                            onUpdate { it.copy(syncVoicemailsToCallLog = false) }
+                        } else if (
+                            androidx.core.content.ContextCompat.checkSelfPermission(
+                                ctx,
+                                android.Manifest.permission.ADD_VOICEMAIL,
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            onUpdate { it.copy(syncVoicemailsToCallLog = true) }
+                        } else {
+                            addVmLauncher.launch(android.Manifest.permission.ADD_VOICEMAIL)
+                        }
+                    }
                 }
             }
         }
