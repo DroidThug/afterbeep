@@ -31,6 +31,8 @@ class GeminiLiveAgentClient(
     private val voiceName: String = "Kore",
     private val modelId: String = DEFAULT_MODEL,
     private val customSystemPrompt: String = "",
+    private val customOpeningTurn: String = "",
+    private val autoMatchLanguage: Boolean = true,
     private val onCallerTranscript: (String, Boolean) -> Unit,
     private val onAssistantTranscript: (String) -> Unit,
     private val onAudioChunk24k: (ByteArray) -> Unit,
@@ -168,6 +170,7 @@ class GeminiLiveAgentClient(
     }
 
     private fun sendOpeningTurn(socket: WebSocket) {
+        val openingText = customOpeningTurn.trim().ifBlank { DEFAULT_OPENING_TURN }
         val turn = JSONObject().put(
             "clientContent",
             JSONObject()
@@ -179,10 +182,7 @@ class GeminiLiveAgentClient(
                             .put(
                                 "parts",
                                 JSONArray().put(
-                                    JSONObject().put(
-                                        "text",
-                                        "The call just connected. Greet the caller briefly in casual Indian English following your instructions (1 short sentence), then wait quietly for their reply."
-                                    )
+                                    JSONObject().put("text", openingText)
                                 )
                             )
                     )
@@ -196,6 +196,10 @@ class GeminiLiveAgentClient(
         val basePrompt = customSystemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
         val sys = buildString {
             append(basePrompt)
+            if (autoMatchLanguage) {
+                append(" ")
+                append(LANGUAGE_MATCH_INSTRUCTION)
+            }
             if (isTrai1600) append(" Note: caller uses TRAI 1600- transactional/bank prefix.")
         }
 
@@ -461,6 +465,10 @@ class GeminiLiveAgentClient(
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val BATCH_BYTES = 3200 // 100 ms @ 16 kHz mono PCM16
         private const val SETUP_TIMEOUT_MS = 5000L
+        const val DEFAULT_OPENING_TURN =
+            "The call just connected. Greet the caller briefly in casual Indian English following your instructions (1 short sentence), then wait quietly for their reply."
+        const val LANGUAGE_MATCH_INSTRUCTION =
+            "If the caller speaks in another language (e.g. Hindi, Kannada, Telugu, Tamil, or code-switched Hinglish), automatically match and respond naturally in that language."
         const val DEFAULT_SYSTEM_PROMPT =
             "You are picking up this call on behalf of the person being called. " +
                 "Sound like a calm, friendly, real person speaking casual Indian English — keep replies to 1-2 short sentences. " +

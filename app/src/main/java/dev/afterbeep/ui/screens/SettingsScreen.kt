@@ -761,6 +761,15 @@ private fun ScreeningAudioSubscreen(
                                 }
                             }
                             HorizontalDivider(color = Ab.Hairline)
+                            ToggleRow(
+                                "Match caller's language",
+                                "Automatically switch to Hindi, Kannada, Telugu, etc.",
+                                s.cloudAgentAutoLangMatch,
+                                Ab.Mint,
+                            ) { v ->
+                                onUpdate { it.copy(cloudAgentAutoLangMatch = v) }
+                            }
+                            HorizontalDivider(color = Ab.Hairline)
                             SliderRow(
                                 "AI call limit",
                                 "${s.cloudAgentMaxMinutes} min",
@@ -825,6 +834,44 @@ private fun ScreeningAudioSubscreen(
                                                 "Optional prompt for saved contacts (blank = same as unknown callers)"
                                             } else {
                                                 dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_SYSTEM_PROMPT
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Ab.Faint,
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Ab.HairlineHi,
+                                        unfocusedBorderColor = Ab.Hairline,
+                                        cursorColor = Ab.Text,
+                                        focusedTextColor = Ab.Text,
+                                        unfocusedTextColor = Ab.Text,
+                                    ),
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text("Opening line instruction", style = MaterialTheme.typography.titleMedium, color = Ab.Text)
+                                Text(
+                                    "Turn-1 instruction sent as soon as the call connects (leave blank for default Indian English opener).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Ab.Muted,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = if (editingKnown) s.cloudAgentKnownOpeningPrompt else s.cloudAgentOpeningPrompt,
+                                    onValueChange = { txt ->
+                                        onUpdate {
+                                            if (editingKnown) it.copy(cloudAgentKnownOpeningPrompt = txt)
+                                            else it.copy(cloudAgentOpeningPrompt = txt)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minLines = 2,
+                                    placeholder = {
+                                        Text(
+                                            if (editingKnown) {
+                                                "Optional opener for saved contacts (blank = same as unknown callers)"
+                                            } else {
+                                                dev.afterbeep.cloud.GeminiLiveAgentClient.DEFAULT_OPENING_TURN
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Ab.Faint,

@@ -343,6 +343,12 @@ class ScreeningCoordinator(private val app: TriageApp) {
             } else {
                 settings.cloudAgentPrompt
             },
+            customOpeningTurn = if (isKnown) {
+                settings.cloudAgentKnownOpeningPrompt.ifBlank { settings.cloudAgentOpeningPrompt }
+            } else {
+                settings.cloudAgentOpeningPrompt
+            },
+            autoMatchLanguage = settings.cloudAgentAutoLangMatch,
             onCallerTranscript = { text, isFinal ->
                 if (isFinal) {
                     _state.update {

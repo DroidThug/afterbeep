@@ -80,6 +80,12 @@ data class AppSettings(
     val cloudAgentPrompt: String = "",
     /** Optional separate system prompt for saved contacts when cloudUnknownOnly is off. */
     val cloudAgentKnownPrompt: String = "",
+    /** Optional custom turn-1 opening instruction for Gemini Live (blank = default). */
+    val cloudAgentOpeningPrompt: String = "",
+    /** Optional separate turn-1 opening instruction for saved contacts (blank = same as unknown). */
+    val cloudAgentKnownOpeningPrompt: String = "",
+    /** Automatically detect and respond in whatever language the caller speaks. */
+    val cloudAgentAutoLangMatch: Boolean = true,
     /** Hard cap for autonomous AI receptionist session duration (1-10 minutes). */
     val cloudAgentMaxMinutes: Int = 5,
     /** Hard default: saved contacts stay 100% local unless explicitly opted out via risk dialog. */
@@ -145,6 +151,9 @@ class SettingsStore(ctx: Context) {
         cloudLiveModel = prefs.getString("cloudLiveModel", "gemini-4-live") ?: "gemini-4-live",
         cloudAgentPrompt = prefs.getString("cloudAgentPrompt", "") ?: "",
         cloudAgentKnownPrompt = prefs.getString("cloudAgentKnownPrompt", "") ?: "",
+        cloudAgentOpeningPrompt = prefs.getString("cloudAgentOpeningPrompt", "") ?: "",
+        cloudAgentKnownOpeningPrompt = prefs.getString("cloudAgentKnownOpeningPrompt", "") ?: "",
+        cloudAgentAutoLangMatch = prefs.getBoolean("cloudAgentAutoLangMatch", true),
         cloudAgentMaxMinutes = prefs.getInt("cloudAgentMaxMinutes", 5).coerceIn(1, 10),
         cloudUnknownOnly = prefs.getBoolean("cloudUnknownOnly", true),
         greetingText = prefs.getString("greetingText", AppSettings.DEFAULT_GREETING) ?: AppSettings.DEFAULT_GREETING,
@@ -197,6 +206,9 @@ class SettingsStore(ctx: Context) {
             .putString("cloudLiveModel", s.cloudLiveModel)
             .putString("cloudAgentPrompt", s.cloudAgentPrompt)
             .putString("cloudAgentKnownPrompt", s.cloudAgentKnownPrompt)
+            .putString("cloudAgentOpeningPrompt", s.cloudAgentOpeningPrompt)
+            .putString("cloudAgentKnownOpeningPrompt", s.cloudAgentKnownOpeningPrompt)
+            .putBoolean("cloudAgentAutoLangMatch", s.cloudAgentAutoLangMatch)
             .putInt("cloudAgentMaxMinutes", s.cloudAgentMaxMinutes)
             .putBoolean("cloudUnknownOnly", s.cloudUnknownOnly)
             .putString("greetingText", s.greetingText)
